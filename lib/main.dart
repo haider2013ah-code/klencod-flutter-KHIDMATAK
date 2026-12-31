@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:http/http.dart' as http;
+import 'package:cached_network_image/cached_network_image.dart';
 
 const gold = Color(0xFFD7B978);
 const ink = Color(0xFF171B1B);
@@ -57,8 +58,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.0';
-const appReleaseBuild = 800;
+const appVersion = '8.1';
+const appReleaseBuild = 801;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -250,6 +251,95 @@ class Directory {
     final r = await http.post(endpoint('reports'), headers: {...headers, 'Prefer':'return=minimal'},
       body: jsonEncode({'technician_id':id,'reason':reason})).timeout(const Duration(seconds: 15));
     if (r.statusCode < 200 || r.statusCode >= 300) throw Exception('تعذر الإرسال');
+  }
+}
+
+// The cache contains only the same public rows already shown in the directory.
+// An entire directory snapshot is saved together, so categories and technicians
+// cannot come from two separate refreshes. The project URL scopes saved data.
+class CachedPayload {
+  final DateTime savedAt;
+  final Map<String,dynamic> data;
+  const CachedPayload(this.savedAt,this.data);
+}
+class LocalDataCache {
+  final SharedPreferences prefs;
+  LocalDataCache(this.prefs);
+  static const directoryLifetime=Duration(days:7);
+  static const adsLifetime=Duration(days:1);
+  String key(String name)=>'khidmatak.cache.v1.$apiUrl.$name';
+  static bool fresh(DateTime? time,Duration lifetime){
+    if(time==null)return false;
+    final age=DateTime.now().difference(time);
+    return age>=const Duration(minutes:-5)&&age<=lifetime;
+  }
+  CachedPayload? read(String name,{Duration? lifetime}){
+    try{
+      final raw=prefs.getString(key(name));
+      if(raw==null)return null;
+      final decoded=jsonDecode(raw) as Map<String,dynamic>;
+      final time=DateTime.parse(decoded['saved_at'] as String);
+      if(lifetime!=null&&!fresh(time,lifetime)){
+        unawaited(clear(name));return null;
+      }
+      return CachedPayload(time,Map<String,dynamic>.from(decoded['data'] as Map));
+    }catch(_){return null;}
+  }
+  Future<void> clear(String name) async{
+    try{await prefs.remove(key(name));}catch(_){}
+  }
+  static bool accessDenied(Object error){
+    final message=error.toString();
+    return message.contains('HTTP 401')||message.contains('HTTP 403');
+  }
+  static List<Map<String,dynamic>> rows(dynamic value)=>
+    (value as List).map((row)=>Map<String,dynamic>.from(row as Map)).toList();
+  Future<void> write(String name,Map<String,dynamic> data,DateTime savedAt) async{
+    try{
+      final raw=jsonEncode({'saved_at':savedAt.toUtc().toIso8601String(),'data':data});
+      // Avoid placing unbounded server responses into preferences. The live
+      // directory remains usable even if local storage is full or unavailable.
+      if(utf8.encode(raw).length>4*1024*1024){
+        await prefs.remove(key(name));
+        return;
+      }
+      await prefs.setString(key(name),raw);
+    }catch(_){debugPrint('KHIDMATAK: unable to save local cache');}
+  }
+}
+class DirectorySnapshot {
+  final List<ServiceCategory> categories;
+  final List<Technician> technicians;
+  final DateTime? updatedAt;
+  final bool cached;
+  const DirectorySnapshot(this.categories,this.technicians,this.updatedAt,{this.cached=false});
+  Technician? technician(String id){
+    for(final t in technicians){if(t.id==id)return t;}return null;
+  }
+}
+String cachedDate(BuildContext context,DateTime time){
+  final local=time.toLocal();
+  final format=MaterialLocalizations.of(context);
+  return '${format.formatCompactDate(local)} • ${format.formatTimeOfDay(TimeOfDay.fromDateTime(local))}';
+}
+class CachedDirectoryNotice extends StatelessWidget {
+  final DirectorySnapshot? snapshot;
+  const CachedDirectoryNotice({super.key,required this.snapshot});
+  @override Widget build(BuildContext context){
+    final data=snapshot;
+    if(data==null||!data.cached||data.updatedAt==null)return const SizedBox.shrink();
+    return Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(11),
+      decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(13)),
+      child:Row(children:[
+        Icon(Icons.cloud_off_outlined,color:accentColor(context),size:22),
+        const SizedBox(width:9),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('عرض آخر بيانات محفوظة',style:Theme.of(context).textTheme.titleSmall?.copyWith(fontWeight:FontWeight.w700)),
+          Text('آخر تحديث: ${cachedDate(context,data.updatedAt!)}',
+            style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+        ])),
+      ]),
+    );
   }
 }
 
@@ -767,8 +857,10 @@ class AdTile extends StatelessWidget {
         child:InkWell(onTap:target==null?null:()=>open(context),child:Stack(fit:StackFit.expand,children:[
           background,
           if(image!=null)
-            Image.network(image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
-              errorBuilder:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)])),
+            CachedNetworkImage(imageUrl:image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
+              memCacheWidth:1000,placeholder:(_,__)=>background,
+              fadeInDuration:const Duration(milliseconds:150),
+              errorWidget:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)])),
           if(!pictureOnly)...[
             if(image!=null)DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(
               begin:isSlider?Alignment.bottomCenter:Alignment.topCenter,
@@ -819,6 +911,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String _maintenanceMessage='';
   Timer? _statusTimer;
   bool loading=true;
+  bool _refreshingDirectory=false;
+  bool _loadingAds=false,_adsFailed=false,_adsCached=false;
+  DateTime? _adsAt,_noticesAt;
+  late final LocalDataCache _cache;
+  final ValueNotifier<DirectorySnapshot?> _directory=ValueNotifier(null);
   String? error;
   bool get demo=>!Directory.configured;
   @override void initState(){
@@ -830,38 +927,105 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _foreground=WidgetsBinding.instance.lifecycleState==null ||
         WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
-    load();
+    _cache=LocalDataCache(widget.prefs);
+    if(!demo)_restoreCache();
+    unawaited(load());
     _statusTimer=Timer.periodic(const Duration(seconds:60),(_){
-      if(_foreground&&mounted){unawaited(checkForUpdate());unawaited(loadNotices());}
+      if(!_foreground||!mounted)return;
+      final snapshot=_directory.value;
+      final refreshDue=!demo&&!LocalDataCache.fresh(snapshot?.updatedAt,const Duration(minutes:5));
+      if(snapshot?.cached==true||error!=null||_adsFailed||refreshDue){
+        unawaited(load()); // Retry while open, without a connectivity plugin.
+      }else{
+        unawaited(checkForUpdate());unawaited(loadNotices());
+      }
     });
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     _foreground=state==AppLifecycleState.resumed;
-    if(_foreground&&mounted){unawaited(checkForUpdate());unawaited(loadNotices());}
+    if(_foreground&&mounted)unawaited(load());
   }
   @override void dispose(){
     _statusTimer?.cancel();
     _noticeInbox.dispose();
+    _directory.dispose();
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     super.dispose();
   }
+  // Restore validated snapshots before the first frame; never invent demo
+  // records on a failed live connection or treat an empty successful list as an error.
+  void _restoreCache(){
+    final status=_cache.read('maintenance');
+    if(status!=null){
+      _maintenanceMode=status.data['enabled']==true;
+      _maintenanceMessage=status.data['message'] is String?status.data['message'] as String:'';
+      _serviceStatusKnown=true;
+    }
+    final saved=_cache.read('directory',lifetime:LocalDataCache.directoryLifetime);
+    if(saved!=null){
+      try{
+        final c=LocalDataCache.rows(saved.data['categories']).map(ServiceCategory.fromJson).toList();
+        final t=_orderedTechnicians(LocalDataCache.rows(saved.data['technicians']));
+        _setDirectory(DirectorySnapshot(c,t,saved.savedAt,cached:true));
+        _serviceStatusKnown=true;
+      }catch(_){debugPrint('KHIDMATAK: ignoring invalid directory cache');}
+    }
+    final savedAds=_cache.read('ads',lifetime:LocalDataCache.adsLifetime);
+    if(savedAds!=null){
+      try{
+        ads=LocalDataCache.rows(savedAds.data['rows']).map(BannerAd.fromJson).toList();
+        _adsAt=savedAds.savedAt;_adsCached=true;
+      }catch(_){}
+    }
+    final savedNotices=_cache.read('notices',lifetime:LocalDataCache.directoryLifetime);
+    if(savedNotices!=null){
+      try{
+        final notices=LocalDataCache.rows(savedNotices.data['rows']).map(AppNotice.fromJson).toList();
+        _noticesAt=savedNotices.savedAt;
+        _noticeInbox.value=NoticeInbox(items:notices,readIds:_noticeInbox.value.readIds,failed:true);
+      }catch(_){}
+    }
+  }
+  List<Technician> _orderedTechnicians(List<Map<String,dynamic>> rows){
+    final fetched=rows.map(Technician.fromJson).toList();
+    return [...fetched.where((x)=>x.featured),...fetched.where((x)=>!x.featured)];
+  }
+  void _setDirectory(DirectorySnapshot? snapshot){
+    categories=snapshot?.categories??[];
+    technicians=snapshot?.technicians??[];
+    _directory.value=snapshot;
+    if(snapshot!=null){
+      loading=false;
+      if(!provinces.contains(province))province=allCities;
+      if(!areas.contains(area))area=allAreas;
+    }
+  }
   Future<void> loadAds() async {
+    if(!mounted||demo||_loadingAds)return;
+    _loadingAds=true;
     final request=++adRequest;
-    if(demo)return;
     try{
       final rows=await Directory.getRows('ads',{
         'select':'id,title,subtitle,image_url,target_url,image_only,placement',
         'active':'eq.true','order':'sort_order.asc,id.asc','limit':'60',
-      });
+      }).timeout(const Duration(seconds:10));
+      final next=rows.map(BannerAd.fromJson).toList();
       if(mounted && request==adRequest){
-        setState(()=>ads=rows.map(BannerAd.fromJson).toList());
+        final now=DateTime.now();
+        setState((){ads=next;_adsAt=now;_adsFailed=false;_adsCached=false;});
+        unawaited(_cache.write('ads',{'rows':rows},now));
       }
     }catch(e){
-      // Ads are optional; unavailable ads never interrupt the directory.
-      if(mounted && request==adRequest)setState(()=>ads=[]);
+      // Keep recent cached ads only; stale promotions must not persist forever.
+      if(mounted && request==adRequest)setState((){
+        _adsFailed=true;_adsCached=true;
+        if(LocalDataCache.accessDenied(e)||!LocalDataCache.fresh(_adsAt,LocalDataCache.adsLifetime)){
+          ads=[];_adsAt=null;unawaited(_cache.clear('ads'));
+        }
+      });
       debugPrint('KHIDMATAK: ads unavailable');
-    }
+    }finally{_loadingAds=false;}
   }
   Future<void> loadNotices() async {
     if(!mounted||demo||_loadingNotices)return;
@@ -874,13 +1038,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'order':'created_at.desc,id.desc','limit':'100',
       }).timeout(const Duration(seconds:8));
       if(!mounted)return;
-      _noticeInbox.value=NoticeInbox(items:rows.map(AppNotice.fromJson).toList(),
-        readIds:_noticeInbox.value.readIds);
-    }catch(_){
+      final items=rows.map(AppNotice.fromJson).toList();
+      _noticesAt=DateTime.now();
+      _noticeInbox.value=NoticeInbox(items:items,readIds:_noticeInbox.value.readIds);
+      unawaited(_cache.write('notices',{'rows':rows},_noticesAt!));
+    }catch(e){
       // Optional module: a missing migration or network failure never breaks
-      // the directory. Keep the last successfully loaded messages.
-      if(mounted)_noticeInbox.value=NoticeInbox(items:_noticeInbox.value.items,
-        readIds:_noticeInbox.value.readIds,failed:true);
+      // the directory. Keep recent messages unless access is explicitly denied.
+      if(mounted){
+        final keep=!LocalDataCache.accessDenied(e)&&LocalDataCache.fresh(_noticesAt,LocalDataCache.directoryLifetime);
+        if(!keep){_noticesAt=null;unawaited(_cache.clear('notices'));}
+        _noticeInbox.value=NoticeInbox(items:keep?_noticeInbox.value.items:const [],
+          readIds:_noticeInbox.value.readIds,failed:true);
+      }
     }finally{_loadingNotices=false;}
   }
   void markNoticesRead(Iterable<String> ids){
@@ -900,34 +1070,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     )));
   }
   Future<void> load() async {
-    setState((){loading=true;error=null;});
+    if(!mounted||_refreshingDirectory)return;
+    _refreshingDirectory=true;
+    setState((){loading=_directory.value==null;error=null;});
     unawaited(loadAds());
     unawaited(loadNotices());
     unawaited(checkForUpdate());
     try{
-      List<ServiceCategory> c;List<Technician> t;
-      if(demo){c=demoCategories;t=demoTechnicians;}
-      else {
-        final results=await Future.wait([
-          Directory.getRows('categories',{'select':'id,name,icon,description','active':'eq.true','order':'sort_order.asc'}),
-          Directory.technicianRows(),
-        ]);
-        c=results[0].map(ServiceCategory.fromJson).toList();
-        final fetched=results[1].map(Technician.fromJson).toList();
-        // Stable partition: featured technicians first; retain the database's
-        // name ordering in each group. Region and search filters still apply.
-        t=[...fetched.where((x)=>x.featured),...fetched.where((x)=>!x.featured)];
+      if(demo){
+        if(mounted)setState(()=>_setDirectory(DirectorySnapshot(demoCategories,demoTechnicians,null)));
+        return;
       }
+      final results=await Future.wait([
+        Directory.getRows('categories',{'select':'id,name,icon,description','active':'eq.true','order':'sort_order.asc'}),
+        Directory.technicianRows(),
+      ],eagerError:true).timeout(const Duration(seconds:12));
+      final c=results[0].map(ServiceCategory.fromJson).toList();
+      final t=_orderedTechnicians(results[1]);
       if(!mounted)return;
-      setState((){
-        categories=c;technicians=t;loading=false;
-        if(!provinces.contains(province))province=allCities;
-        if(!areas.contains(area))area=allAreas;
-      });
-     }catch(e){
-      final detail = e.toString().replaceAll(apiKey, '[API key]');
+      final now=DateTime.now();
+      setState((){_setDirectory(DirectorySnapshot(c,t,now));error=null;});
+      // Only a fully decoded, successful server response replaces saved data.
+      // A genuine empty result also replaces previous entries (e.g. admin removal).
+      unawaited(_cache.write('directory',{'categories':results[0],'technicians':results[1]},now));
+    }catch(e){
+      final detail=e.toString().replaceAll(apiKey,'[API key]');
       debugPrint('KHIDMATAK directory error: $detail');
-      if(mounted)setState((){loading=false;error=detail;});
+      if(!mounted)return;
+      final previous=_directory.value;
+      setState((){
+        loading=false;
+        if(previous!=null&&!LocalDataCache.accessDenied(e)&&LocalDataCache.fresh(previous.updatedAt,LocalDataCache.directoryLifetime)){
+          _setDirectory(DirectorySnapshot(previous.categories,previous.technicians,previous.updatedAt,cached:true));
+          error=null;
+        }else{
+          _setDirectory(null);error=detail;unawaited(_cache.clear('directory'));
+        }
+      });
+    }finally{
+      _refreshingDirectory=false;
+      if(mounted)setState((){loading=false;});
     }
   }
   Future<void> checkForUpdate({bool manual=false,bool maintenanceRetry=false}) async{
@@ -955,7 +1137,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       // Close open directory routes when maintenance begins. This is a UI gate,
       // not a server-side data access restriction or an outage simulation.
       if(enteringMaintenance)Navigator.of(context).popUntil((route)=>route.isFirst);
-      if(leavingMaintenance&&!loading)unawaited(load());
+      unawaited(_cache.write('maintenance',{'enabled':info.maintenanceMode,'message':info.maintenanceMessage},DateTime.now()));
+      if(leavingMaintenance&&!_refreshingDirectory)unawaited(load());
       if(manual){
         if(newer&&info.download!=null){
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -1033,12 +1216,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   Widget regionButton()=>OutlinedButton.icon(onPressed:filterSheet,icon:const Icon(Icons.location_on_outlined),
     label:Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis));
-  void details(Technician t)=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,
+  void details(Technician t)=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:_directory,
     category:categoryName(t.categoryId),isFavorite:()=>favorites.contains(t.id),onFavorite:()=>toggleFavorite(t.id))));
   Widget techCard(Technician t)=>TechnicianCard(tech:t,category:categoryName(t.categoryId),saved:favorites.contains(t.id),
     onFavorite:()=>toggleFavorite(t.id),onDetail:()=>details(t));
   void openCategory(ServiceCategory c){
-    Navigator.push(context,MaterialPageRoute(builder:(_)=>CategoryPage(category:c,technicians:technicians,
+    Navigator.push(context,MaterialPageRoute(builder:(_)=>CategoryPage(category:c,directory:_directory,
       initialProvince:province,initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
       onFilters:(p,a){setState((){province=p;area=a;});saveFilters();})));
   }
@@ -1101,12 +1284,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,5,16,24),
     children:[
       if(demo)const DemoNotice(),
+      CachedDirectoryNotice(snapshot:_directory.value),
       if(_availableUpdate!=null&&_dismissedUpdateBuild!=_availableUpdate!.build)...[
         UpdateNotice(info:_availableUpdate!,onUpdate:openAvailableUpdate,
           onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
         const SizedBox(height:12),
       ],
       if(ads.isNotEmpty && query.trim().isEmpty)...[
+        if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
+          child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
         AdBento(key:ValueKey(ads.map((a)=>'${a.id}:${a.placement}').join(',')),ads:ads,enabled:tab==0),
         const SizedBox(height:12),
       ],
@@ -1128,10 +1314,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   ));
   Widget servicesPage()=>RefreshIndicator(onRefresh:load,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+      CachedDirectoryNotice(snapshot:_directory.value),
       locationPanel(),const SizedBox(height:20),categoriesGrid(),
     ],
   ));
   Widget favoritesPage()=>ListView(padding:const EdgeInsets.all(16),children:[
+    CachedDirectoryNotice(snapshot:_directory.value),
     if(!technicians.any((t)=>favorites.contains(t.id)))const EmptyState(text:'لم تحفظ أي فني بعد. اضغط على القلب لحفظ الفني.'),
     ...technicians.where((t)=>favorites.contains(t.id)).map(techCard),
   ]);
@@ -1169,7 +1357,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),
         enabled:!_maintenanceMode,onTap:_maintenanceMode?null:filterSheet),
       const Divider(height:1,indent:15,endIndent:15),
-      ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
+      ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),
+        subtitle:Text(_directory.value?.updatedAt==null?'لم يتم حفظ بيانات بعد':
+          'آخر تحديث: ${cachedDate(context,_directory.value!.updatedAt!)}'),
+        trailing:_refreshingDirectory?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
+          const Icon(Icons.chevron_left_rounded),onTap:_refreshingDirectory?null:load),
       const Divider(height:1,indent:15,endIndent:15),
       ListTile(leading:Icon(Icons.system_update_alt_rounded,color:accentColor(context)),
         title:Text(_availableUpdate==null?'التحقق من التحديثات':'يتوفر تحديث للتطبيق'),
@@ -1215,7 +1407,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             )),
           ]))),
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
-        tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded))),
+        tooltip:'تحديث البيانات',onPressed:_refreshingDirectory?null:load,icon:_refreshingDirectory?const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.refresh_rounded))),
     ]),
     // Settings remain accessible when maintenance or a network error is active.
     body:tab==3&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
@@ -1226,6 +1418,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       :loading||!_serviceStatusKnown?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
       const Text('تعذر الاتصال بقاعدة البيانات',textAlign:TextAlign.center,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+      const SizedBox(height:6),
+      const Text('لا توجد بيانات محفوظة حديثاً. اتصل بالإنترنت لتحميل الدليل.',textAlign:TextAlign.center),
       const SizedBox(height:12),
       Container(width:double.infinity,padding:const EdgeInsets.all(12),
         decoration:BoxDecoration(color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(12)),
@@ -1488,6 +1682,8 @@ const privacySections=<PolicySection>[
     'KHIDMATAK دليل للخدمات المنزلية تديره إدارة خدماتك. يتيح تصفح الأقسام واختيار الفنيين والتواصل معهم مباشرة. لا يتطلب تصفح الدليل إنشاء حساب للزبون.'),
   PolicySection('بيانات الزبائن وتفضيلات الجهاز',
     'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+  PolicySection('التصفح دون اتصال',
+    'يعرض التطبيق آخر بيانات منشورة محفوظة محلياً للأقسام والفنيين والإشعارات لمدة تصل إلى سبعة أيام عند تعذر تحديثها، وبالإعلانات لمدة يوم واحد. تُزال النسخ المنتهية عند فحصها أو تُستبدل بالبيانات الجديدة. قد تُحفظ الصور التي عُرضت في ذاكرة التخزين المؤقت على الجهاز. قد تكون هذه المعلومات قديمة، وتتم مزامنتها عند نجاح الاتصال مجدداً. يمكنك إزالة النسخ المحلية بمسح بيانات التطبيق من إعدادات الجهاز. الاتصال وواتساب والبلاغات تحتاج إلى خدمة الاتصال المناسبة.'),
   PolicySection('بيانات الفنيين المنشورة',
     'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة وصور الأعمال إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
   PolicySection('البلاغات والاتصال بالخادم',
@@ -1661,28 +1857,38 @@ class CircleNav extends StatelessWidget {
 
 class CategoryPage extends StatefulWidget {
   final ServiceCategory category;
-  final List<Technician> technicians;
+  final ValueNotifier<DirectorySnapshot?> directory;
   final String initialProvince,initialArea;
   final Set<String> favorites;
   final ValueChanged<String> onFavorite;
   final void Function(String,String) onFilters;
-  const CategoryPage({super.key,required this.category,required this.technicians,required this.initialProvince,
+  const CategoryPage({super.key,required this.category,required this.directory,required this.initialProvince,
     required this.initialArea,required this.favorites,required this.onFavorite,required this.onFilters});
   @override State<CategoryPage> createState()=>_CategoryPageState();
 }
 class _CategoryPageState extends State<CategoryPage>{
   late String province,area;
   String query='';
-  List<Technician> get all=>widget.technicians.where((t)=>t.categoryId==widget.category.id).toList();
-  List<String> get provinces=>[allCities,...(widget.technicians.map((t)=>t.province).toSet().toList()..sort())];
-  List<String> get areas=>[allAreas,...(widget.technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
+  List<Technician> get technicians=>widget.directory.value?.technicians??const [];
+  List<Technician> get all=>technicians.where((t)=>t.categoryId==widget.category.id).toList();
+  List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
+  List<String> get areas=>[allAreas,...(technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
   @override void initState(){super.initState();province=widget.initialProvince;area=widget.initialArea;}
-  @override Widget build(BuildContext context){
+  @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
+    valueListenable:widget.directory,builder:(context,snapshot,_){
+    if(snapshot==null||!snapshot.categories.any((c)=>c.id==widget.category.id)){
+      return Scaffold(appBar:AppBar(title:Text(widget.category.name)),body:const Center(
+        child:EmptyState(text:'القسم غير متاح حالياً. عد إلى الصفحة الرئيسية لتحديث البيانات.')));
+    }
+    final category=snapshot.categories.firstWhere((c)=>c.id==widget.category.id);
+    if(!provinces.contains(province))province=allCities;
+    if(!areas.contains(area))area=allAreas;
     final results=all.where((t)=>(province==allCities||t.province==province)&&(area==allAreas||t.area==area)&&'${t.name} ${t.description}'.contains(query.trim())).toList();
-    return Scaffold(appBar:AppBar(title:Text(widget.category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
+    return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
+      CachedDirectoryNotice(snapshot:snapshot),
       Container(padding:const EdgeInsets.all(13),decoration:panelDecoration(context),child:Row(children:[
-        ServiceMark(code:widget.category.icon,size:52),const SizedBox(width:12),
-        Expanded(child:Text(widget.category.description.isEmpty?widget.category.name:widget.category.description,
+        ServiceMark(code:category.icon,size:52),const SizedBox(width:12),
+        Expanded(child:Text(category.description.isEmpty?category.name:category.description,
           style:Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight:FontWeight.w600))),
       ])),
       const SizedBox(height:16),
@@ -1715,15 +1921,15 @@ class _CategoryPageState extends State<CategoryPage>{
 
       const SizedBox(height:10),
       if(results.isEmpty)const EmptyState(text:'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
-      ...results.map((t)=>TechnicianCard(tech:t,category:widget.category.name,saved:widget.favorites.contains(t.id),
+      ...results.map((t)=>TechnicianCard(tech:t,category:category.name,saved:widget.favorites.contains(t.id),
         onFavorite:(){widget.onFavorite(t.id);setState((){});},
         onDetail:() async {
-          await Navigator.push(context, MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,category:widget.category.name,
+          await Navigator.push(context, MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:widget.directory,category:category.name,
               isFavorite:()=>widget.favorites.contains(t.id),onFavorite:()=>widget.onFavorite(t.id))));
           if(mounted)setState((){});
         })),
     ]));
-  }
+  });
 }
 
 class DemoNotice extends StatelessWidget {
@@ -1749,7 +1955,9 @@ class Avatar extends StatelessWidget {
       child:Icon(Icons.person_outline_rounded,size:size*.53,color:Theme.of(context).colorScheme.primary));
     final photo=tech.photo;
     return ClipRRect(borderRadius:BorderRadius.circular(size*.30),child:photo==null||photo.isEmpty?fallback:
-      Image.network(photo,width:size,height:size,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
+      CachedNetworkImage(imageUrl:photo,width:size,height:size,fit:BoxFit.cover,
+        memCacheWidth:(size*MediaQuery.of(context).devicePixelRatio).ceil().clamp(64,320).toInt(),
+        placeholder:(_,__)=>fallback,errorWidget:(_,__,___)=>fallback));
   }
 }
 // A promotional placement only, never a quality or identity verification mark.
@@ -1874,12 +2082,12 @@ class PortfolioImage extends StatelessWidget {
   final BoxFit fit;
   final bool thumbnail;
   const PortfolioImage({super.key,required this.url,this.fit=BoxFit.contain,this.thumbnail=false});
-  @override Widget build(BuildContext context)=>Image.network(url,fit:fit,
-    cacheWidth:thumbnail?640:null,
-    loadingBuilder:(context,child,progress)=>progress==null?child:Center(child:SizedBox(
+  @override Widget build(BuildContext context)=>CachedNetworkImage(imageUrl:url,fit:fit,
+    memCacheWidth:thumbnail?640:2048,
+    placeholder:(context,_)=>Center(child:SizedBox(
       width:22,height:22,child:CircularProgressIndicator(strokeWidth:2,color:thumbnail?accentColor(context):Colors.white70),
     )),
-    errorBuilder:(_,__,___)=>Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+    errorWidget:(_,__,___)=>Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
       Icon(Icons.broken_image_outlined,color:thumbnail?subtleText(context):Colors.white70,size:28),
       const SizedBox(height:4),Text('الصورة غير متاحة',style:TextStyle(color:thumbnail?subtleText(context):Colors.white70,fontSize:12)),
     ])),
@@ -1921,15 +2129,16 @@ class _PortfolioViewerState extends State<PortfolioViewer>{
 
 class TechnicianDetail extends StatefulWidget {
   final Technician tech;
+  final ValueNotifier<DirectorySnapshot?> directory;
   final String category;
   final bool Function() isFavorite;
   final VoidCallback onFavorite;
-  const TechnicianDetail({super.key,required this.tech,required this.category,required this.isFavorite,required this.onFavorite});
+  const TechnicianDetail({super.key,required this.tech,required this.directory,required this.category,required this.isFavorite,required this.onFavorite});
   @override State<TechnicianDetail> createState()=>_TechnicianDetailState();
 }
 class _TechnicianDetailState extends State<TechnicianDetail>{
   Future<void> report() async{
-    if(widget.tech.demo||!Directory.configured)return;
+    if(widget.tech.demo||!Directory.configured||widget.directory.value?.technician(widget.tech.id)==null)return;
     String reason='رقم هاتف غير صحيح';
     final answer=await showDialog<String>(context:context,builder:(ctx)=>StatefulBuilder(builder:(ctx,update)=>AlertDialog(
       title:const Text('الإبلاغ عن معلومات غير صحيحة'),content:Column(mainAxisSize:MainAxisSize.min,children:[
@@ -1937,12 +2146,17 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
           RadioListTile<String>(value:v,groupValue:reason,title:Text(v),onChanged:(s)=>update(()=>reason=s??reason)),
       ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(ctx,reason),child:const Text('إرسال'))],
     )));
-    if(answer==null)return;
+    if(answer==null||widget.directory.value?.technician(widget.tech.id)==null)return;
     try{await Directory.report(widget.tech.id,answer);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم إرسال البلاغ للمراجعة.')));}
     catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('لم يرسل البلاغ. حاول لاحقاً.')));}
   }
-  @override Widget build(BuildContext context){
-    final t=widget.tech;
+  @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
+    valueListenable:widget.directory,builder:(context,snapshot,_){
+    final t=snapshot?.technician(widget.tech.id);
+    if(t==null)return Scaffold(appBar:AppBar(title:const Text('تفاصيل الفني')),
+      body:const Center(child:EmptyState(text:'هذا الفني غير متاح حالياً.')));
+    String category=widget.category;
+    for(final c in snapshot!.categories){if(c.id==t.categoryId){category=c.name;break;}}
     final wa=t.whatsapp;
     final hasPhone=t.phone?.isNotEmpty==true;
     final hasWa=wa?.isNotEmpty==true;
@@ -1953,12 +2167,13 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
             color:widget.isFavorite()?const Color(0xFFBF605A):null)),
         Builder(builder:(buttonContext)=>IconButton(tooltip:'مشاركة',onPressed:(){
           final box=buttonContext.findRenderObject() as RenderBox?;
-          Share.share('KHIDMATAK\n${t.name}\n${widget.category}\n${t.province} - ${t.area}\n${t.description}${t.phone==null?'':'\n${t.phone}'}',
+          Share.share('KHIDMATAK\n${t.name}\n$category\n${t.province} - ${t.area}\n${t.description}${t.phone==null?'':'\n${t.phone}'}',
             sharePositionOrigin:box==null?null:box.localToGlobal(Offset.zero)&box.size);
         },icon:const Icon(Icons.share_outlined))),
       ]),
       body:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
         if(t.demo)const DemoNotice(),
+        CachedDirectoryNotice(snapshot:snapshot),
         Container(padding:const EdgeInsets.symmetric(horizontal:16,vertical:22),
           decoration:BoxDecoration(
             color:isNight(context)?ink:Theme.of(context).cardColor,
@@ -1968,7 +2183,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
             Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(border:Border.all(color:accentColor(context).withOpacity(.50)),
               borderRadius:BorderRadius.circular(26)),child:Avatar(tech:t,size:77)),
             const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:22,fontWeight:FontWeight.w800)),
-            const SizedBox(height:5),Text(widget.category,textAlign:TextAlign.center,style:TextStyle(color:accentColor(context),fontSize:14,fontWeight:FontWeight.w600)),
+            const SizedBox(height:5),Text(category,textAlign:TextAlign.center,style:TextStyle(color:accentColor(context),fontSize:14,fontWeight:FontWeight.w600)),
             if(t.featured)...[
               const SizedBox(height:12),const FeaturedTechnicianBadge(),
               const SizedBox(height:6),Text('تمييز في ترتيب العرض، لا يعني توثيق الفني أو ضمان جودة عمله.',
@@ -2019,6 +2234,5 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
         ]),
       )),
     );
-  }
+  });
 }
-
