@@ -55,6 +55,16 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 );
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
+// Public administrative contact specifically provided for technician applications.
+const adminWhatsApp = '9647700532376';
+const technicianJoinMessage =
+    'السلام عليكم، أرغب بالانضمام إلى تطبيق KHIDMATAK كفني.\n\n'
+    'الاسم الكامل: \n'
+    'الاختصاص: \n'
+    'المحافظة: \n'
+    'المنطقة: \n'
+    'رقم الهاتف: \n'
+    'نبذة عن الخبرة والخدمات: ';
 // Public project settings for KHIDMATAK. RLS protects published records.
 // Never put a secret or service_role key here.
 const apiUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: 'https://frzzqbvxcqwufdyrmnln.supabase.co');
@@ -926,6 +936,8 @@ class _HomeState extends State<Home> {
     ...technicians.where((t)=>favorites.contains(t.id)).map(techCard),
   ]);
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
+    const JoinTechnicianCard(),
+    const SizedBox(height:12),
     Container(padding:const EdgeInsets.all(15),decoration:panelDecoration(context),child:Column(
       crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text('المظهر',style:Theme.of(context).textTheme.titleMedium),
@@ -958,7 +970,7 @@ class _HomeState extends State<Home> {
     ])),
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.2'))),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.3'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
@@ -977,9 +989,55 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7.2',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7.3',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
+  );
+}
+
+// Opening wa.me prepares the text for the technician to review and send.
+// The app never sends a message or publishes a technician automatically.
+class JoinTechnicianCard extends StatelessWidget {
+  const JoinTechnicianCard({super.key});
+  Future<void> openWhatsApp(BuildContext context) async {
+    final uri=Uri.https('wa.me','/$adminWhatsApp',{'text':technicianJoinMessage});
+    try {
+      if(!await launchUrl(uri,mode:LaunchMode.externalApplication)){
+        throw Exception('Unable to open WhatsApp');
+      }
+    }catch(_){
+      if(!context.mounted)return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content:const Text('تعذر فتح واتساب. يمكنك نسخ رقم الإدارة.'),
+        action:SnackBarAction(label:'نسخ الرقم',onPressed:(){
+          Clipboard.setData(const ClipboardData(text:'+$adminWhatsApp'));
+        }),
+      ));
+    }
+  }
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context,radius:20),
+    padding:const EdgeInsets.all(16),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+        Container(width:52,height:52,decoration:BoxDecoration(
+          color:accentWash(context),borderRadius:BorderRadius.circular(15),
+        ),child:Icon(Icons.person_add_alt_1_rounded,color:accentColor(context),size:27)),
+        const SizedBox(width:12),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('انضم إلى خدماتك',style:Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height:4),
+          Text('سجّل اختصاصك واعرض خدماتك بعد موافقة الإدارة.',
+            style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        ])),
+      ]),
+      const SizedBox(height:14),
+      FilledButton.icon(
+        onPressed:()=>openWhatsApp(context),
+        icon:const Icon(Icons.chat_outlined,size:21),
+        label:const Text('التواصل عبر واتساب'),
+      ),
+    ]),
   );
 }
 
