@@ -55,6 +55,10 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 );
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
+// Internal release counter for the optional in-app update check.
+// Increase both values when publishing the next build (7.7 => 707).
+const appVersion = '7.6';
+const appReleaseBuild = 706;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -746,6 +750,9 @@ class _HomeState extends State<Home> {
   List<Technician> technicians=[];
   List<BannerAd> ads=[];
   int adRequest=0;
+  AppUpdateInfo? _availableUpdate;
+  int? _dismissedUpdateBuild;
+  bool _checkingUpdate=false;
   bool loading=true;
   String? error;
   bool get demo=>!Directory.configured;
@@ -777,6 +784,7 @@ class _HomeState extends State<Home> {
   Future<void> load() async {
     setState((){loading=true;error=null;});
     unawaited(loadAds());
+    unawaited(checkForUpdate());
     try{
       List<ServiceCategory> c;List<Technician> t;
       if(demo){c=demoCategories;t=demoTechnicians;}
@@ -798,6 +806,55 @@ class _HomeState extends State<Home> {
       final detail = e.toString().replaceAll(apiKey, '[API key]');
       debugPrint('KHIDMATAK directory error: $detail');
       if(mounted)setState((){loading=false;error=detail;});
+    }
+  }
+  Future<void> checkForUpdate({bool manual=false}) async{
+    if(_checkingUpdate||!mounted)return;
+    if(!Directory.configured){
+      if(manual)ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content:Text('التحقق غير متاح في النسخة غير المتصلة بالخادم.')));
+      return;
+    }
+    setState(()=>_checkingUpdate=true);
+    try{
+      final info=await AppUpdateInfo.fetch();
+      if(!mounted)return;
+      final newer=info.build>appReleaseBuild;
+      setState((){
+        _availableUpdate=newer&&info.download!=null?info:null;
+        if(manual)_dismissedUpdateBuild=null;
+      });
+      if(manual){
+        if(newer&&info.download!=null){
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:Text('يتوفر تحديث جديد: ${info.version}'),
+            action:SnackBarAction(label:'تحميل',onPressed:openAvailableUpdate),
+          ));
+        }else{
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content:Text(newer?'يوجد إصدار أحدث لكن رابط التحميل لم يُضف بعد.'
+                :'لا يوجد تحديث متاح حالياً.'),
+          ));
+        }
+      }
+    }catch(_){
+      if(!mounted)return;
+      if(manual)ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content:Text('تعذر التحقق من التحديثات. حاول لاحقاً.')));
+    }finally{
+      if(mounted)setState(()=>_checkingUpdate=false);
+    }
+  }
+  Future<void> openAvailableUpdate() async{
+    final link=_availableUpdate?.download;
+    if(link==null)return;
+    try{
+      if(!await launchUrl(link,mode:LaunchMode.externalApplication)){
+        throw Exception('Unable to open update link');
+      }
+    }catch(_){
+      if(mounted)ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content:Text('تعذر فتح رابط التحديث. حاول لاحقاً.')));
     }
   }
   List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
@@ -906,6 +963,11 @@ class _HomeState extends State<Home> {
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,5,16,24),
     children:[
       if(demo)const DemoNotice(),
+      if(_availableUpdate!=null&&_dismissedUpdateBuild!=_availableUpdate!.build)...[
+        UpdateNotice(info:_availableUpdate!,onUpdate:openAvailableUpdate,
+          onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
+        const SizedBox(height:12),
+      ],
       if(ads.isNotEmpty && query.trim().isEmpty)...[
         AdBento(key:ValueKey(ads.map((a)=>'${a.id}:${a.placement}').join(',')),ads:ads,enabled:tab==0),
         const SizedBox(height:12),
@@ -969,6 +1031,15 @@ class _HomeState extends State<Home> {
         subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),onTap:filterSheet),
       const Divider(height:1,indent:15,endIndent:15),
       ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
+      const Divider(height:1,indent:15,endIndent:15),
+      ListTile(leading:Icon(Icons.system_update_alt_rounded,color:accentColor(context)),
+        title:Text(_availableUpdate==null?'التحقق من التحديثات':'يتوفر تحديث للتطبيق'),
+        subtitle:Text(_availableUpdate==null?'الإصدار الحالي $appVersion'
+            :'الإصدار الجديد ${_availableUpdate!.version}'),
+        trailing:_checkingUpdate
+            ?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2))
+            :const Icon(Icons.chevron_left_rounded),
+        onTap:_checkingUpdate?null:()=>checkForUpdate(manual:true)),
     ])),
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:Column(children:[
@@ -988,7 +1059,7 @@ class _HomeState extends State<Home> {
     ])),
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.5'))),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار $appVersion'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
@@ -1009,7 +1080,7 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7.5',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );
@@ -1213,6 +1284,68 @@ class PolicyPage extends StatelessWidget {
       ]),
     );
   }
+}
+
+// The same public, read-only distribution row also supplies the share URL.
+// Only an explicitly newer build and valid HTTPS URL enable the notice.
+class AppUpdateInfo {
+  final int build;
+  final String version,message;
+  final Uri? download;
+  const AppUpdateInfo({required this.build,required this.version,
+    required this.message,required this.download});
+  static Future<AppUpdateInfo> fetch() async{
+    final rows=await Directory.getRows('khidmatak_app_distribution',{
+      'select':'latest_build,latest_version,update_message,download_url',
+      'id':'eq.1','limit':'1',
+    }).timeout(const Duration(seconds:5));
+    if(rows.isEmpty)throw Exception('Distribution settings unavailable');
+    final row=rows.first;
+    final build=int.tryParse(row['latest_build']?.toString()??'');
+    if(build==null||build<0)throw Exception('Invalid release number');
+    final rawVersion=(row['latest_version'] as String? ?? '').trim();
+    final version=rawVersion.isEmpty?'${build~/100}.${build%100}':rawVersion;
+    final rawLink=(row['download_url'] as String? ?? '').trim();
+    final uri=Uri.tryParse(rawLink);
+    final valid=uri!=null&&uri.scheme=='https'&&uri.host.isNotEmpty&&uri.userInfo.isEmpty;
+    final rawMessage=(row['update_message'] as String? ?? '').trim();
+    return AppUpdateInfo(build:build,version:version,
+      message:rawMessage,download:valid?uri:null);
+  }
+}
+
+class UpdateNotice extends StatelessWidget {
+  final AppUpdateInfo info;
+  final VoidCallback onUpdate,onDismiss;
+  const UpdateNotice({super.key,required this.info,required this.onUpdate,required this.onDismiss});
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context,radius:20),
+    padding:const EdgeInsets.all(14),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Container(width:46,height:46,decoration:BoxDecoration(
+          color:accentWash(context),borderRadius:BorderRadius.circular(13)),
+          child:Icon(Icons.system_update_alt_rounded,color:accentColor(context),size:25)),
+        const SizedBox(width:10),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('يتوفر تحديث جديد',style:Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height:4),
+          Text('الإصدار ${info.version}',style:TextStyle(color:accentColor(context),fontWeight:FontWeight.w700)),
+        ])),
+        IconButton(tooltip:'لاحقاً',onPressed:onDismiss,icon:const Icon(Icons.close_rounded,size:20)),
+      ]),
+      if(info.message.isNotEmpty)...[
+        const SizedBox(height:8),
+        Text(info.message,style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+      ],
+      const SizedBox(height:12),
+      Row(children:[
+        Expanded(child:OutlinedButton(onPressed:onDismiss,child:const Text('لاحقاً'))),
+        const SizedBox(width:10),
+        Expanded(child:FilledButton(onPressed:onUpdate,child:const Text('تحديث الآن'))),
+      ]),
+    ]),
+  );
 }
 
 class CircleNav extends StatelessWidget {
