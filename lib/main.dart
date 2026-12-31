@@ -55,6 +55,15 @@ Color serviceColor(BuildContext context,String id){
   return Theme.of(context).brightness==Brightness.dark
       ? Color.lerp(tone,Colors.white,.35)! : tone;
 }
+// Decode to a bounded, rounded physical-pixel width. CachedNetworkImage
+// keeps original bytes on disk using the stable URL, allowing a larger decode
+// in the gallery viewer without making a second thumbnail download.
+int mediaDecodeWidth(BuildContext context,double logicalWidth,{required int min,required int max}){
+  final physical=logicalWidth.isFinite&&logicalWidth>0
+      ?logicalWidth*MediaQuery.of(context).devicePixelRatio:max.toDouble();
+  final bounded=physical.clamp(min.toDouble(),max.toDouble()).toDouble();
+  return ((bounded/64).ceil()*64).clamp(min,max).toInt();
+}
 Color borderColor(BuildContext context)=>Theme.of(context).brightness==Brightness.dark
     ?const Color(0xFF343A37):const Color(0xFFE8E5DB);
 Color subtleText(BuildContext context)=>Theme.of(context).brightness==Brightness.dark
@@ -99,8 +108,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.9';
-const appReleaseBuild = 809;
+const appVersion = '8.10';
+const appReleaseBuild = 810;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -1320,10 +1329,12 @@ class AdTile extends StatelessWidget {
         child:InkWell(onTap:target==null?null:()=>open(context),child:Stack(fit:StackFit.expand,children:[
           background,
           if(image!=null)
-            CachedNetworkImage(imageUrl:image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
-              memCacheWidth:1000,placeholder:(_,__)=>background,
-              fadeInDuration:const Duration(milliseconds:150),
-              errorWidget:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)])),
+            LayoutBuilder(builder:(context,box)=>CachedNetworkImage(
+              imageUrl:image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
+              memCacheWidth:mediaDecodeWidth(context,box.maxWidth,min:192,max:1000),
+              placeholder:(_,__)=>background,
+              fadeInDuration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:150),
+              errorWidget:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)]))),
           if(!pictureOnly)...[
             if(image!=null)DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(
               begin:isSlider?Alignment.bottomCenter:Alignment.topCenter,
@@ -1414,7 +1425,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     _foreground=state==AppLifecycleState.resumed;
-    if(_foreground&&mounted){unawaited(AppHealth.flush());unawaited(load());}
+    if(_foreground&&mounted){
+      unawaited(AppHealth.flush());
+      final snapshot=_directory.value;
+      // Do not download the full directory and advert list again just because
+      // the customer briefly switched to the phone dialer or WhatsApp.
+      // Keep failure recovery, manual refresh and the regular sync unchanged.
+      final recent=!demo&&snapshot!=null&&!snapshot.cached&&error==null&&!_adsFailed&&
+        LocalDataCache.fresh(snapshot.updatedAt,const Duration(seconds:60))&&
+        LocalDataCache.fresh(_adsAt,const Duration(seconds:60));
+      if(!recent){unawaited(load());}
+      else{
+        unawaited(checkForUpdate());
+        if(_noticeInbox.value.failed||!LocalDataCache.fresh(_noticesAt,const Duration(seconds:60))){
+          unawaited(loadNotices());
+        }
+      }
+    }
   }
   @override void dispose(){
     _statusTimer?.cancel();
@@ -2492,7 +2519,7 @@ class Avatar extends StatelessWidget {
     final photo=photoUri!=null&&photoUri.scheme=='https'&&photoUri.host.isNotEmpty&&photoUri.userInfo.isEmpty?photoUri.toString():null;
     return ClipRRect(borderRadius:BorderRadius.circular(size*.30),child:photo==null||photo.isEmpty?fallback:
       CachedNetworkImage(imageUrl:photo,width:size,height:size,fit:BoxFit.cover,
-        memCacheWidth:(size*MediaQuery.of(context).devicePixelRatio).ceil().clamp(64,320).toInt(),
+        memCacheWidth:mediaDecodeWidth(context,size,min:64,max:320),
         placeholder:(_,__)=>fallback,errorWidget:(_,__,___)=>fallback));
   }
 }
@@ -2618,8 +2645,10 @@ class PortfolioImage extends StatelessWidget {
   final BoxFit fit;
   final bool thumbnail;
   const PortfolioImage({super.key,required this.url,this.fit=BoxFit.contain,this.thumbnail=false});
-  @override Widget build(BuildContext context)=>CachedNetworkImage(imageUrl:url,fit:fit,
-    memCacheWidth:thumbnail?640:2048,
+  @override Widget build(BuildContext context)=>LayoutBuilder(builder:(context,box)=>CachedNetworkImage(
+    imageUrl:url,fit:fit,
+    memCacheWidth:thumbnail?mediaDecodeWidth(context,box.maxWidth,min:192,max:640):2048,
+    fadeInDuration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:120),
     placeholder:(context,_)=>Center(child:SizedBox(
       width:22,height:22,child:CircularProgressIndicator(strokeWidth:2,color:thumbnail?accentColor(context):Colors.white70),
     )),
@@ -2627,7 +2656,7 @@ class PortfolioImage extends StatelessWidget {
       Icon(Icons.broken_image_outlined,color:thumbnail?subtleText(context):Colors.white70,size:28),
       const SizedBox(height:4),Text('الصورة غير متاحة',style:TextStyle(color:thumbnail?subtleText(context):Colors.white70,fontSize:12)),
     ])),
-  );
+  ));
 }
 class PortfolioViewer extends StatefulWidget {
   final List<String> images;
