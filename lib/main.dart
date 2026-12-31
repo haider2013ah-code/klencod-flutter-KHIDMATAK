@@ -82,14 +82,34 @@ final demoTechnicians = [
 class Directory {
   static bool get configured => apiUrl.isNotEmpty && apiKey.isNotEmpty;
   static Map<String,String> get headers => {
-    'apikey': apiKey, 'Authorization': 'Bearer $apiKey', 'Content-Type': 'application/json',
+    'apikey': apiKey,
+    if (!apiKey.startsWith('sb_publishable_')) 'Authorization': 'Bearer $apiKey',
+    'Content-Type': 'application/json',
+    'Accept': 'application/json',
   };
   static Uri endpoint(String table, [Map<String,String>? query]) =>
     Uri.parse('${apiUrl.replaceFirst(RegExp(r'/$'), '')}/rest/v1/$table').replace(queryParameters: query);
   static Future<List<Map<String,dynamic>>> getRows(String table, Map<String,String> query) async {
-    final r = await http.get(endpoint(table, query), headers: headers).timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) throw Exception('تعذر جلب البيانات ($table: ${r.statusCode})');
-    return (jsonDecode(r.body) as List).map((e) => Map<String,dynamic>.from(e as Map)).toList();
+    http.Response r;
+    try {
+      r = await http.get(endpoint(table, query), headers: headers).timeout(const Duration(seconds: 30));
+    } catch (e) {
+      throw Exception('$table: ${e.toString().replaceAll(apiKey, "[API key]")}');
+    }
+    if (r.statusCode != 200) {
+      String message = '';
+      try {
+        final body = jsonDecode(r.body);
+        if (body is Map) {
+          message = '${body["code"] ?? ""} ${body["message"] ?? ""}';
+        }
+      } catch (_) {}
+      if (message.length > 300) message = message.substring(0,300);
+      throw Exception('$table — HTTP ${r.statusCode}\n$message');
+    }
+    final data = jsonDecode(r.body);
+    if (data is! List) throw Exception('$table: unexpected server response');
+    return data.map((e) => Map<String,dynamic>.from(e as Map)).toList();
   }
   static Future<void> report(String id, String reason) async {
     final r = await http.post(endpoint('reports'), headers: {...headers, 'Prefer':'return=minimal'},
@@ -242,7 +262,11 @@ class _HomeState extends State<Home> {
         if(!provinces.contains(province))province=allCities;
         if(!areas.contains(area))area=allAreas;
       });
-    }catch(e){debugPrint('KHIDMATAK: directory request failed: ${e.runtimeType}');if(mounted)setState((){loading=false;error='تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً.';});}
+     }catch(e){
+      final detail = e.toString().replaceAll(apiKey, '[API key]');
+      debugPrint('KHIDMATAK directory error: $detail');
+      if(mounted)setState((){loading=false;error=detail;});
+    }
   }
   List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
   List<String> get areas=>[allAreas,...(technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
@@ -335,15 +359,26 @@ class _HomeState extends State<Home> {
     for(final m in ThemeMode.values)RadioListTile<ThemeMode>(value:m,groupValue:widget.mode,onChanged:(x){if(x!=null)widget.onMode(x);},
       title:Text({ThemeMode.system:'حسب إعدادات الهاتف',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!)),
     const Divider(),ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),subtitle:Text('$province / $area'),onTap:filterSheet),
-    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة الثالثة')),
+    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة التشخيصية الرابعة')),
     ListTile(leading:const Icon(Icons.refresh),title:const Text('تحديث البيانات'),onTap:load),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
       IconButton(tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded)),
     ]),
-    body:loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:Padding(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
-      Text(error!,textAlign:TextAlign.center),const SizedBox(height:12),FilledButton(onPressed:load,child:const Text('إعادة المحاولة')),
+    body:loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
+      const Text('تعذر الاتصال بقاعدة البيانات',textAlign:TextAlign.center,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
+      const SizedBox(height:12),
+      Container(width:double.infinity,padding:const EdgeInsets.all(12),
+        decoration:BoxDecoration(color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(12)),
+        child:SelectableText(error!,textDirection:TextDirection.ltr,textAlign:TextAlign.left,style:const TextStyle(fontSize:13))),
+      const SizedBox(height:12),
+      FilledButton(onPressed:load,child:const Text('إعادة المحاولة')),
+      TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
+        onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
+          if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
+      const SizedBox(height:8),const Text('الإصدار التشخيصي 4',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(18,6,18,12),child:CircleNav(index:tab,onSelect:selectTab))),
   );
