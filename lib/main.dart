@@ -112,8 +112,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.12';
-const appReleaseBuild = 812;
+const appVersion = '8.13';
+const appReleaseBuild = 813;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -2447,6 +2447,9 @@ class _ApplicationTrackingPageState extends State<ApplicationTrackingPage>{
           ])),
         const SizedBox(height:14),
         if(result!=null&&checkedCode==code)statusPanel(result!),
+        if(result?.status=='approved'&&checkedCode==code&&code!=null)...[
+          const SizedBox(height:12),FilledButton.icon(onPressed:busy?null:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>TechnicianProfileChangePage(trackingCode:code))),icon:const Icon(Icons.edit_note_rounded),label:const Text('إدارة ملف الفني')),
+        ],
         if(code!=null)...[
           const SizedBox(height:14),ApplicationTrackingCodeCard(code:code),
           if(savedCodes.contains(code))TextButton.icon(
@@ -2786,6 +2789,139 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
   }
 }
 
+class TechnicianProfileChangePage extends StatefulWidget {
+  final String trackingCode;
+  const TechnicianProfileChangePage({super.key,required this.trackingCode});
+  @override State<TechnicianProfileChangePage> createState()=>_TechnicianProfileChangePageState();
+}
+class _TechnicianProfileChangePageState extends State<TechnicianProfileChangePage>{
+  final form=GlobalKey<FormState>();
+  final name=TextEditingController(),phone=TextEditingController(),whatsapp=TextEditingController(),bio=TextEditingController(),details=TextEditingController();
+  final picker=ImagePicker();
+  Map<String,dynamic>? profile,latest;
+  List<ServiceCategory> choices=[];
+  final originals=<String>[],kept=<String>[];
+  final gallery=<Uint8List>[];
+  Uint8List? avatar;
+  String? revision,category,area,error,notice;
+  String photoAction='keep';
+  bool loading=true,sending=false,picking=false,pending=false,consent=false,uncertain=false;
+  bool get busy=>loading||sending||picking;
+  @override void initState(){super.initState();load();}
+  @override void dispose(){for(final c in [name,phone,whatsapp,bio,details]){c.dispose();}super.dispose();}
+  Future<void> load() async{
+    setState((){loading=true;error=null;});
+    try{
+      final r=await http.post(Directory.endpoint('rpc/khidmatak_profile_change_context'),headers:Directory.headers,
+        body:jsonEncode({'p_tracking_code':widget.trackingCode})).timeout(const Duration(seconds:20));
+      if(!mounted)return;
+      if(r.statusCode!=200){throw Exception();}
+      final data=Map<String,dynamic>.from(jsonDecode(r.body) as Map);
+      if(data['status']!='ready'){
+        setState((){profile=null;error='لا يوجد ملف فني مقبول مرتبط بهذا الرمز. تواصل مع الإدارة.';});return;
+      }
+      final p=Map<String,dynamic>.from(data['profile'] as Map);
+      final rev=data['revision'] as String;
+      List<ServiceCategory> cats=[];
+      try{cats=(await Directory.categoryRows()).map(ServiceCategory.fromJson).toList();}catch(_){}
+      if(!mounted)return;
+      setState((){
+        profile=p;revision=rev;choices=cats;latest=data['latest'] is Map?Map<String,dynamic>.from(data['latest'] as Map):null;
+        pending=data['has_pending']==true;name.text=(p['name']??'').toString();phone.text=(p['phone']??'').toString();
+        whatsapp.text=(p['whatsapp']??'').toString();bio.text=(p['description']??'').toString();details.text=(p['details']??'').toString();
+        category=cats.any((c)=>c.id==p['category_id'])?p['category_id'] as String:null;
+        area=northBasraAreas.contains(p['area'])?p['area'] as String:null;
+        originals..clear()..addAll((p['portfolio_urls'] as List? ?? []).whereType<String>());
+        kept..clear()..addAll(originals);gallery.clear();avatar=null;photoAction='keep';consent=false;uncertain=false;
+      });
+    }catch(_){if(mounted)setState(()=>error='تعذر جلب الملف. تأكد من الإنترنت ومن تنفيذ ملف تحديث قاعدة البيانات.');}
+    finally{if(mounted)setState(()=>loading=false);}
+  }
+  Future<void> refresh() async{
+    if(busy)return;
+    if(profile!=null&&!pending&&!uncertain){
+      final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:const Text('تحديث بيانات الملف'),content:const Text('سيتم تجاهل التعديلات غير المرسلة وتحميل البيانات الحالية.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('تحديث'))]));
+      if(ok!=true||!mounted)return;
+    }
+    await load();
+  }
+  Future<void> pick(bool personal) async{
+    if(busy||uncertain||(!personal&&kept.length+gallery.length>=6))return;
+    setState((){picking=true;error=null;});
+    try{
+      final file=await picker.pickImage(source:ImageSource.gallery,maxWidth:personal?1280:1920,maxHeight:personal?1280:1920,imageQuality:92);
+      if(file==null||!mounted)return;
+      if(await file.length()>8*1024*1024)throw Exception();
+      final bytes=await file.readAsBytes();
+      if(bytes.isEmpty||bytes.length>8*1024*1024)throw Exception();
+      final photo=await compute(compressApplicationPhoto,<String,Object>{'bytes':bytes,'avatar':personal});
+      if(mounted)setState((){if(personal){avatar=photo;photoAction='replace';}else{gallery.add(photo);}});
+    }catch(_){if(mounted)setState(()=>error='تعذر تجهيز الصورة. اختر صورة أخرى.');}
+    finally{if(mounted)setState(()=>picking=false);}
+  }
+  Future<void> submit(String action) async{
+    if(busy||pending||uncertain||profile==null||revision==null)return;
+    FocusScope.of(context).unfocus();
+    if(action=='update'){
+      if(!(form.currentState?.validate()??false))return;
+      if(kept.length+gallery.length>6){setState(()=>error='يرجى اختيار ست صور أعمال كحد أقصى.');return;}
+      if(!consent){setState(()=>error='وافق على إرسال التعديلات للمراجعة.');return;}
+    }else{
+      final ok=await showDialog<bool>(context:context,builder:(c)=>AlertDialog(title:Text(action=='pause'?'طلب إيقاف الظهور':'طلب إعادة الظهور'),content:const Text('سيتم إرسال الطلب للإدارة للتحقق والمراجعة. لن يتغير الظهور حتى تتم الموافقة.'),actions:[TextButton(onPressed:()=>Navigator.pop(c,false),child:const Text('إلغاء')),FilledButton(onPressed:()=>Navigator.pop(c,true),child:const Text('إرسال الطلب'))]));
+      if(ok!=true||!mounted||busy)return;
+    }
+    final payload=<String,dynamic>{'consent':true,'revision':revision,'action':action,
+      if(action=='update')...{'name':name.text.trim(),'category_id':category,'area':area,'phone':applicationPhone(phone.text),'whatsapp':applicationPhone(whatsapp.text),'description':bio.text.trim(),'details':details.text.trim(),'photo_action':photoAction,'photo_data':avatar==null?null:base64Encode(avatar!),'portfolio_keep':kept.toList(),'portfolio_data':gallery.map(base64Encode).toList()}};
+    final key=createApplicationTrackingCode();
+    setState((){sending=true;error=null;notice=null;});
+    try{
+      final r=await http.post(Directory.endpoint('rpc/khidmatak_submit_profile_change'),headers:Directory.headers,
+        body:jsonEncode({'p_tracking_code':widget.trackingCode,'p_request_key':key,'p_request':payload})).timeout(const Duration(seconds:60));
+      if(!mounted)return;
+      if(r.statusCode>=200&&r.statusCode<300){
+        final status=jsonDecode(r.body);
+        if(status=='received'){
+          setState((){pending=true;notice='تم استلام طلبك. ستبقى بياناتك الحالية كما هي إلى أن تتم مراجعته.';gallery.clear();avatar=null;});
+          await load();return;
+        }
+        if(status=='pending'){setState(()=>notice='لديك طلب قيد المراجعة بالفعل.');await load();return;}
+        setState(()=>error=switch(status){'stale'=>'تغير ملفك أثناء التعديل. حدّث البيانات أولاً.','busy'=>'الطلبات كثيرة حالياً. حاول لاحقاً.','duplicate'=>'أحد الأرقام مرتبط بفني آخر. تواصل مع الإدارة.','no_change'=>'لم يتم تغيير أي بيانات.','unavailable'=>'لا يمكن تنفيذ الطلب حالياً. تواصل مع الإدارة.',_=>'تعذر إرسال الطلب.'});return;
+      }
+      Map<String,dynamic> e={};try{e=Map<String,dynamic>.from(jsonDecode(r.body) as Map);}catch(_){}
+      if(e['message']=='INVALID_PROFILE_CHANGE'||e['message']=='INVALID_IMAGE'||e['code']=='PGRST202'){
+        setState(()=>error=e['message']=='INVALID_IMAGE'?'إحدى الصور غير مناسبة.':e['code']=='PGRST202'?'ميزة تعديل الملف غير متاحة حالياً.':'تحقق من البيانات المدخلة.');
+      }else{throw Exception();}
+    }catch(_){if(mounted)setState((){uncertain=true;error='لم نستطع تأكيد وصول الطلب. حدّث الحالة أولاً قبل إرسال طلب جديد.';});}
+    finally{if(mounted)setState(()=>sending=false);}
+  }
+  Widget section(List<Widget> children)=>Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(16),decoration:panelDecoration(context,radius:20),child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:children));
+  Widget title(String t)=>Padding(padding:const EdgeInsets.only(bottom:12),child:Text(t,style:Theme.of(context).textTheme.titleMedium));
+  Widget field(TextEditingController c,String label,int max,{int lines=1,bool number=false,bool required=false})=>Padding(padding:const EdgeInsets.only(bottom:12),child:TextFormField(controller:c,enabled:!busy&&!uncertain,maxLength:max,maxLines:lines,textDirection:number?TextDirection.ltr:TextDirection.rtl,keyboardType:number?TextInputType.phone:lines>1?TextInputType.multiline:TextInputType.name,decoration:InputDecoration(labelText:label),validator:(v)=>number&&applicationPhone(v??'')==null?'أدخل رقم هاتف عراقياً صحيحاً':required&&(v??'').trim().length<2?'أدخل الاسم الكامل':null));
+  Widget image(String? url){final uri=Uri.tryParse(url??'');return uri!=null&&uri.scheme=='https'&&uri.host.isNotEmpty&&uri.userInfo.isEmpty?Image.network(uri.toString(),fit:BoxFit.cover,errorBuilder:(_,__,___)=>const Center(child:Icon(Icons.broken_image_outlined))):const Center(child:Icon(Icons.person_outline_rounded,size:40));}
+  Widget item(Widget picture,VoidCallback? onTap,IconData icon,String hint)=>Stack(fit:StackFit.expand,children:[ClipRRect(borderRadius:BorderRadius.circular(12),child:picture),Positioned(top:0,left:0,child:Material(color:Colors.black54,shape:const CircleBorder(),child:IconButton(onPressed:onTap,tooltip:hint,icon:Icon(icon,color:Colors.white,size:20))))]);
+  @override Widget build(BuildContext context){
+    final p=profile, last=latest;
+    final disabled=busy||uncertain;
+    return PopScope(canPop:!sending&&!picking,child:Scaffold(appBar:AppBar(title:const Text('إدارة ملف الفني'),actions:[IconButton(onPressed:busy?null:refresh,icon:const Icon(Icons.refresh),tooltip:'تحديث')]),body:SafeArea(child:Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
+      if(loading||sending||picking)const LinearProgressIndicator(),
+      if(notice!=null)section([Text(notice!)]),
+      if(last!=null)section([title('آخر طلب'),Text(switch(last['status']){'approved'=>'تمت الموافقة','rejected'=>'لم تتم الموافقة',_=>'قيد المراجعة'}),if(last['status']=='rejected')Text((last['reason']??'').toString())]),
+      if(pending)section([title('طلب قيد المراجعة'),const Text('بانتظار مراجعة الإدارة. يمكنك متابعة الحالة هنا.'),OutlinedButton.icon(onPressed:busy?null:load,icon:const Icon(Icons.refresh),label:const Text('تحديث الحالة'))]),
+      if(p!=null&&!pending&&!loading)...[
+        section([title('حالة الظهور'),Text(p['active']==true?'الملف منشور في الدليل':'الملف غير منشور'),const SizedBox(height:8),OutlinedButton.icon(onPressed:disabled?null:()=>submit(p['active']==true?'pause':'resume'),icon:Icon(p['active']==true?Icons.pause_circle_outline:Icons.play_circle_outline),label:Text(p['active']==true?'طلب إيقاف الظهور':'طلب إعادة الظهور'))]),
+        section([title('بيانات الملف'),field(name,'اسم الفني',120,required:true),DropdownButtonFormField<String>(value:category,items:choices.map((c)=>DropdownMenuItem(value:c.id,child:Text(c.name))).toList(),isExpanded:true,decoration:const InputDecoration(labelText:'القسم'),onChanged:disabled?null:(v)=>setState(()=>category=v),validator:(v)=>v==null?'اختر القسم':null),const SizedBox(height:12),DropdownButtonFormField<String>(value:area,items:northBasraAreas.map((a)=>DropdownMenuItem(value:a,child:Text(a))).toList(),decoration:const InputDecoration(labelText:'منطقة العمل'),onChanged:disabled?null:(v)=>setState(()=>area=v),validator:(v)=>v==null?'اختر المنطقة':null),const SizedBox(height:12),field(phone,'رقم الهاتف',20,number:true),field(whatsapp,'رقم واتساب',20,number:true),field(bio,'نبذة عن العمل',500,lines:3),field(details,'تفاصيل العمل',2000,lines:5)]),
+        section([title('الصورة الشخصية'),Center(child:SizedBox(width:112,height:112,child:ClipRRect(borderRadius:BorderRadius.circular(24),child:avatar!=null?Image.memory(avatar!,fit:BoxFit.cover):photoAction=='remove'?const Icon(Icons.person_outline,size:48):image(p['photo_url']?.toString())))),const SizedBox(height:10),OutlinedButton.icon(onPressed:disabled?null:()=>pick(true),icon:const Icon(Icons.add_a_photo_outlined),label:const Text('تغيير الصورة')),Wrap(alignment:WrapAlignment.center,children:[TextButton(onPressed:disabled?null:()=>setState((){photoAction='remove';avatar=null;}),child:const Text('إزالة الصورة')),if(photoAction!='keep')TextButton(onPressed:disabled?null:()=>setState((){photoAction='keep';avatar=null;}),child:const Text('استعادة الحالية'))])]),
+        section([title('معرض الأعمال (${kept.length+gallery.length}/6)'),const Text('اختر الصور الحالية التي تريد الاحتفاظ بها ويمكنك إضافة صور جديدة.'),const SizedBox(height:10),GridView.count(crossAxisCount:3,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),crossAxisSpacing:8,mainAxisSpacing:8,children:[for(final url in originals)item(Opacity(opacity:kept.contains(url)?1:.35,child:image(url)),disabled?null:()=>setState((){if(kept.contains(url)){kept.remove(url);}else if(kept.length+gallery.length<6){kept.add(url);}}),kept.contains(url)?Icons.check_circle:Icons.add_circle_outline,kept.contains(url)?'إزالة من الطلب':'الاحتفاظ بالصورة'),for(final bytes in gallery)item(Image.memory(bytes,fit:BoxFit.cover,cacheWidth:320),disabled?null:()=>setState(()=>gallery.remove(bytes)),Icons.close,'إزالة الصورة'),if(kept.length+gallery.length<6)OutlinedButton(onPressed:disabled?null:()=>pick(false),child:const Icon(Icons.add_photo_alternate_outlined))])]),
+        CheckboxListTile(value:consent,onChanged:disabled?null:(v)=>setState(()=>consent=v??false),title:const Text('أوافق على إرسال التعديلات والصور للإدارة ونشرها بعد المراجعة.'),controlAffinity:ListTileControlAffinity.leading),
+        FilledButton.icon(onPressed:disabled||choices.isEmpty?null:()=>submit('update'),icon:const Icon(Icons.send_outlined),label:Text(sending?'جارٍ الإرسال…':'إرسال طلب التعديل')),
+      ],
+      if(error!=null)Padding(padding:const EdgeInsets.all(12),child:Text(error!,style:TextStyle(color:Theme.of(context).colorScheme.error))),
+      if(uncertain||p==null)OutlinedButton(onPressed:busy?null:load,child:const Text('تحديث الحالة')),
+      TextButton.icon(onPressed:sending?null:()=>contact(context,adminWhatsApp,true),icon:const Icon(Icons.chat_outlined),label:const Text('التواصل مع الإدارة')),
+    ])))));
+  }
+}
+
 // Optional distribution setting. Missing/empty rows or network errors must
 // never prevent users from sharing the application's description.
 class ShareAppCard extends StatefulWidget {
@@ -2877,6 +3013,8 @@ const privacySections=<PolicySection>[
     'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
   PolicySection('تشخيص الأخطاء التقنية',
     'يمكن للتطبيق إرسال تصنيف مختصر للخطأ ورقم إصدار البناء إلى نظام التشخيص، مع وقت الاستلام الذي يحدده الخادم. لا تُرسل رسائل الأخطاء الخام أو سجل الاستدعاءات أو أرقام الهواتف أو معرّفات الأجهزة أو الموقع من خلال هذا النظام. التقارير مجمّعة، وتُزال السجلات القديمة عند استقبال تقارير جديدة بعد نحو 30 يوماً. يمكنك إيقاف التشخيص من الإعدادات؛ عند الإيقاف تُزال التقارير المحلية المعلقة ولا تُرسل تقارير جديدة، وقد يكمل طلب بدأ قبل الإيقاف. سجلات الاتصال التقنية العادية لخدمة الاستضافة منفصلة عن نظام التشخيص.'),
+  PolicySection('طلبات تعديل الملف',
+    'يمكن للفني المقبول استخدام رمز المتابعة الخاص به لطلب تعديل بيانات الملف أو إيقاف عرضه أو إعادته. يجب الحفاظ على سرية الرمز. تُحفظ التعديلات والصور الجديدة في طلب خاص إلى حين مراجعته، ولا تتغير البيانات المنشورة قبل موافقة الإدارة بعد التحقق من ملكية الملف. يمكن متابعة حالة الطلب وسبب رفضه من التطبيق.'),
   PolicySection('المشاركة والروابط الخارجية',
     'عند اختيار الاتصال أو واتساب أو مشاركة المحتوى أو فتح إعلان خارجي، ينتقل التحكم إلى التطبيق أو الموقع الذي تختاره. يخضع استخدام هذه الخدمات الخارجية لسياسات مزوديها. وقد تُحمّل الصور والإعلانات من خوادم خارجية تستقبل بيانات الاتصال التقنية. لا يضيف الإصدار الحالي نظام تتبع إعلاني مخصصاً داخل التطبيق.'),
   PolicySection('الحماية والاحتفاظ والحذف',
@@ -2928,7 +3066,7 @@ class PolicyPage extends StatelessWidget {
     return Scaffold(
       appBar:AppBar(title:Text(privacy?'سياسة الخصوصية':'شروط الاستخدام')),
       body:ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
-        Text('آخر تحديث: 31 ديسمبر 2026',
+        Text('آخر تحديث: 1 يناير 2027',
           style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
         const SizedBox(height:12),
         for(final section in sections)...[
