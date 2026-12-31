@@ -68,8 +68,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.3';
-const appReleaseBuild = 803;
+const appVersion = '8.4';
+const appReleaseBuild = 804;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -105,12 +105,62 @@ const iconMap = <String, IconData>{
   'locksmith': Icons.key_rounded,
 };
 
+// Stable group keys are shared with the administration dashboard and SQL.
+const serviceGroups=<String,String>{
+  'maintenance':'الصيانة المنزلية',
+  'building':'البناء والتشطيبات',
+  'technology':'التكنولوجيا والطاقة',
+  'homecare':'العناية بالمنزل',
+  'general':'الخدمات العامة',
+};
+const groupMarks=<String,IconData>{
+  'maintenance':Icons.build_circle_outlined,
+  'building':Icons.construction_rounded,
+  'technology':Icons.router_rounded,
+  'homecare':Icons.cleaning_services_rounded,
+  'general':Icons.grid_view_rounded,
+};
+const defaultCategoryGroups=<String,String>{
+  'ac':'maintenance',
+  'electric':'maintenance',
+  'plumbing':'maintenance',
+  'washer':'maintenance',
+  'carpentry':'building',
+  'paint':'building',
+  'construction':'building',
+  'metalwork':'building',
+  'cameras':'technology',
+  'networks':'technology',
+  'solar':'technology',
+  'cleaning':'homecare',
+  'pests':'homecare',
+  'gardening':'homecare',
+  'moving':'general',
+  'locksmith':'general',
+  'more':'general',
+};
+const defaultHomeRanks=<String,int>{
+  'ac':1,
+  'electric':2,
+  'carpentry':3,
+  'plumbing':4,
+  'cameras':5,
+};
+
 class ServiceCategory {
   final String id, name, icon, description;
-  const ServiceCategory(this.id, this.name, this.icon, this.description);
+  final String? groupCode;
+  final int? homeRank;
+  const ServiceCategory(this.id, this.name, this.icon, this.description,{this.groupCode,this.homeRank});
+  String get group=>serviceGroups.containsKey(groupCode)?groupCode!:
+      defaultCategoryGroups[id]??defaultCategoryGroups[icon]??'general';
+  // Zero is an explicit choice to hide from Home, not a missing value.
+  int get rank=>homeRank??defaultHomeRanks[id]??0;
   factory ServiceCategory.fromJson(Map<String, dynamic> j) => ServiceCategory(
     j['id'].toString(), j['name'] as String, j['icon'] as String? ?? 'more',
     j['description'] as String? ?? '',
+    groupCode:j['group_code'] as String?,
+    homeRank:int.tryParse('${j['home_rank']}'),
   );
 }
 
@@ -266,6 +316,26 @@ class Directory {
     final data = jsonDecode(r.body);
     if (data is! List) throw Exception('$table: unexpected server response');
     return data.map((e) => Map<String,dynamic>.from(e as Map)).toList();
+  }
+  static Future<List<Map<String,dynamic>>> categoryRows() async {
+    const fields='id,name,icon,description';
+    final optional=<String>['group_code','home_rank'];
+    // Read optional columns on newer databases. Preserve older databases and
+    // old offline snapshots while retaining strict access/network errors.
+    while(true){
+      try{
+        return await getRows('categories',{
+          'select':<String>[fields,...optional].join(','),
+          'active':'eq.true','order':'sort_order.asc,id.asc',
+        });
+      }catch(e){
+        final message=e.toString();
+        if(!(message.contains('42703')||message.contains('PGRST204')))rethrow;
+        final missing=optional.where((name)=>message.contains(name)).toList();
+        if(missing.isEmpty)rethrow;
+        optional.removeWhere(missing.contains);
+      }
+    }
   }
   static Future<List<Map<String,dynamic>>> technicianRows() async {
     const fields='id,category_id,name,province,area,description,details,phone,whatsapp,photo_url';
@@ -1107,6 +1177,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab=0;
   String province=allCities,area=allAreas,query='';
   final search=TextEditingController();
+  final serviceSearch=TextEditingController();
+  String serviceQuery='';
   late Set<String> favorites;
   List<ServiceCategory> categories=[];
   List<Technician> technicians=[];
@@ -1164,6 +1236,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _directory.dispose();
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
+    serviceSearch.dispose();
     super.dispose();
   }
   // Restore validated snapshots before the first frame; never invent demo
@@ -1295,7 +1368,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         return;
       }
       final results=await Future.wait([
-        Directory.getRows('categories',{'select':'id,name,icon,description','active':'eq.true','order':'sort_order.asc'}),
+        Directory.categoryRows(),
         Directory.technicianRows(),
       ],eagerError:true).timeout(const Duration(seconds:12));
       final c=results[0].map(ServiceCategory.fromJson).toList();
@@ -1468,15 +1541,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       )),
     );
   }
-  Widget categoriesGrid([List<ServiceCategory>? items])=>LayoutBuilder(builder:(context,box){
-    final list=items??categories;
+  List<ServiceCategory> get homeCategories{
+    final selected=categories.where((c)=>c.rank>0).toList()
+      ..sort((a,b){final rank=a.rank.compareTo(b.rank);return rank!=0?rank:a.id.compareTo(b.id);});
+    return selected.take(5).toList();
+  }
+  List<Technician> get homeFeatured=>technicians.where((t)=>t.featured&&inRegion(t)&&
+    categories.any((c)=>c.id==t.categoryId)).take(3).toList();
+  Widget categoriesGrid(List<ServiceCategory> list,{bool showAll=false})=>LayoutBuilder(builder:(context,box){
     final scale=MediaQuery.textScalerOf(context).scale(12);
-    final cross=box.maxWidth>=760?5:box.maxWidth>=510?4:box.maxWidth<310||scale>16?2:3;
+    final cross=box.maxWidth<310||scale>16?2:showAll?3:box.maxWidth>=760?5:box.maxWidth>=510?4:3;
     return GridView.builder(
-      padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length,
+      padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length+(showAll?1:0),
       gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:9,mainAxisSpacing:9,
-        mainAxisExtent:scale>16?123:111),
+        mainAxisExtent:scale>16?78.0+scale*3:111.0),
       itemBuilder:(context,i){
+        if(showAll&&i==list.length){
+          return Material(color:accentColor(context),borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
+            child:InkWell(onTap:(){
+              serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);
+            },child:Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:8),child:Column(
+              mainAxisAlignment:MainAxisAlignment.center,children:[
+                Icon(Icons.grid_view_rounded,size:35,color:Theme.of(context).colorScheme.onPrimary),
+                const SizedBox(height:8),
+                Text('جميع الخدمات',textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
+                  style:TextStyle(color:Theme.of(context).colorScheme.onPrimary,fontSize:13,fontWeight:FontWeight.w800)),
+              ],
+            ))),
+          );
+        }
         final c=list[i];
         return Material(
           color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
@@ -1518,7 +1611,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState(()=>query='');},icon:const Icon(Icons.close)))),
       const SizedBox(height:23),
       if(query.trim().isEmpty)...[
-        const SectionLabel('الخدمات المنزلية'),const SizedBox(height:12),categoriesGrid(),
+        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:12),categoriesGrid(homeCategories,showAll:true),
+        if(homeFeatured.isNotEmpty)...[
+          const SizedBox(height:23),const SectionLabel('الفنيون المميزون'),const SizedBox(height:12),
+          ...homeFeatured.map(techCard),
+        ],
       ]else...[
         const SectionLabel('نتائج البحث'),const SizedBox(height:12),
         if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
@@ -1527,12 +1624,62 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
     ],
   ));
-  Widget servicesPage()=>RefreshIndicator(onRefresh:load,child:ListView(
-    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
-      CachedDirectoryNotice(snapshot:_directory.value),
-      locationPanel(),const SizedBox(height:20),categoriesGrid(),
-    ],
-  ));
+  Widget serviceRow(ServiceCategory c)=>ListTile(
+    contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:7),
+    leading:ServiceMark(code:c.icon,size:42),
+    title:Text(c.name,style:const TextStyle(fontWeight:FontWeight.w700)),
+    subtitle:c.description.isEmpty?null:Text(c.description,maxLines:2,overflow:TextOverflow.ellipsis,
+      style:TextStyle(color:subtleText(context),fontSize:12)),
+    trailing:Icon(Icons.chevron_left_rounded,color:accentColor(context)),onTap:()=>openCategory(c),
+  );
+  Widget groupPanel(String key,List<ServiceCategory> items)=>Container(
+    margin:const EdgeInsets.only(bottom:10),decoration:panelDecoration(context,radius:19),clipBehavior:Clip.antiAlias,
+    child:ExpansionTile(
+      key:PageStorageKey<String>('services-group-$key'),
+      tilePadding:const EdgeInsets.symmetric(horizontal:14,vertical:8),
+      childrenPadding:const EdgeInsets.only(bottom:5),
+      shape:const Border(),collapsedShape:const Border(),
+      leading:Container(width:48,height:48,decoration:BoxDecoration(
+        color:accentWash(context),borderRadius:BorderRadius.circular(14)),
+        child:Icon(groupMarks[key],size:25,color:accentColor(context))),
+      title:Text(serviceGroups[key]!,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w800)),
+      subtitle:Text('${items.length} أقسام',style:TextStyle(color:subtleText(context),fontSize:12)),
+      iconColor:accentColor(context),collapsedIconColor:subtleText(context),
+      children:[
+        Divider(height:1,color:borderColor(context)),
+        for(var i=0;i<items.length;i++)...[
+          if(i>0)Divider(height:1,indent:16,endIndent:16,color:borderColor(context)),
+          serviceRow(items[i]),
+        ],
+      ],
+    ),
+  );
+  Widget servicesPage(){
+    final q=serviceQuery.trim().toLowerCase();
+    final matches=categories.where((c)=>'${c.name} ${c.description} ${serviceGroups[c.group]}'.toLowerCase().contains(q)).toList();
+    return RefreshIndicator(onRefresh:load,child:ListView(
+      physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+        CachedDirectoryNotice(snapshot:_directory.value),
+        locationPanel(),const SizedBox(height:14),
+        TextField(controller:serviceSearch,onChanged:(value)=>setState(()=>serviceQuery=value),
+          decoration:InputDecoration(hintText:'ابحث عن خدمة',prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+            suffixIcon:serviceQuery.isEmpty?null:IconButton(onPressed:(){serviceSearch.clear();setState(()=>serviceQuery='');},icon:const Icon(Icons.close)))),
+        const SizedBox(height:20),
+        SectionLabel(q.isEmpty?'جميع الخدمات':'نتائج البحث',trailing:Text('${matches.length} قسم',
+          style:TextStyle(color:subtleText(context),fontSize:12))),const SizedBox(height:12),
+        if(matches.isEmpty)const EmptyState(text:'لا توجد أقسام مطابقة'),
+        if(q.isEmpty)for(final key in serviceGroups.keys)
+          if(matches.any((c)=>c.group==key))
+            groupPanel(key,matches.where((c)=>c.group==key).toList()),
+        if(q.isNotEmpty&&matches.isNotEmpty)Container(decoration:panelDecoration(context),child:Column(children:[
+          for(var i=0;i<matches.length;i++)...[
+            if(i>0)Divider(height:1,indent:16,endIndent:16,color:borderColor(context)),
+            serviceRow(matches[i]),
+          ],
+        ])),
+      ],
+    ));
+  }
   Widget favoritesPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     CachedDirectoryNotice(snapshot:_directory.value),
     if(!technicians.any((t)=>favorites.contains(t.id)))const EmptyState(text:'لم تحفظ أي فني بعد. اضغط على القلب لحفظ الفني.'),
