@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:ui' show PlatformDispatcher;
+import 'package:flutter/foundation.dart' show kReleaseMode;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -58,8 +60,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.1';
-const appReleaseBuild = 801;
+const appVersion = '8.2';
+const appReleaseBuild = 802;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -109,11 +111,11 @@ class BannerAd {
   );
   Uri? get target {
     final u=Uri.tryParse(targetUrl??'');
-    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty?u:null;
+    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty&&u.userInfo.isEmpty?u:null;
   }
   Uri? get image {
     final u=Uri.tryParse(imageUrl??'');
-    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty?u:null;
+    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty&&u.userInfo.isEmpty?u:null;
   }
 }
 // Customer-facing announcements. These are fetched while the app is open;
@@ -196,7 +198,20 @@ final demoTechnicians = [
 ];
 
 class Directory {
-  static bool get configured => apiUrl.isNotEmpty && apiKey.isNotEmpty;
+  static bool get configured {
+    final url=Uri.tryParse(apiUrl);
+    if(url==null||url.scheme!='https'||url.host.isEmpty||url.userInfo.isNotEmpty||
+        url.hasQuery||url.hasFragment||apiKey.isEmpty)return false;
+    // The distributed app may use a publishable key or legacy anon JWT only.
+    // A project secret or service_role JWT must never be embedded or sent.
+    if(apiKey.startsWith('sb_publishable_'))return true;
+    try{
+      final parts=apiKey.split('.');
+      if(parts.length!=3)return false;
+      final payload=jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
+      return payload is Map&&payload['role']=='anon';
+    }catch(_){return false;}
+  }
   static Map<String,String> get headers => {
     'apikey': apiKey,
     if (!apiKey.startsWith('sb_publishable_')) 'Authorization': 'Bearer $apiKey',
@@ -303,8 +318,8 @@ class LocalDataCache {
         await prefs.remove(key(name));
         return;
       }
-      await prefs.setString(key(name),raw);
-    }catch(_){debugPrint('KHIDMATAK: unable to save local cache');}
+      if(!await prefs.setString(key(name),raw))AppHealth.record('cache_write');
+    }catch(_){AppHealth.record('cache_write');}
   }
 }
 class DirectorySnapshot {
@@ -343,10 +358,182 @@ class CachedDirectoryNotice extends StatelessWidget {
   }
 }
 
+// Best-effort, privacy-minimized Dart diagnostics. No exception message,
+// stack trace, customer input, device identifier, location or token is sent.
+// Pending events survive a restart and are bounded; users can opt out.
+class AppHealth {
+  static const codes=<String>{
+    'flutter_ui','dart_async','directory_timeout','directory_network',
+    'directory_access','directory_response','report_send','cache_write','test'
+  };
+  static SharedPreferences? _prefs;
+  static bool _enabled=true,_sending=false,_testing=false;
+  static bool get enabled=>_enabled;
+  static String get _queueKey=>'khidmatak.health.queue.v1.$apiUrl';
+  static String get _enabledKey=>'khidmatak.health.enabled.v1';
+  static final List<String> _queue=[];
+  static final Map<String,DateTime> _last={};
+  static DateTime? _retryAt,_lastTest;
+  static void init(SharedPreferences prefs){
+    _prefs=prefs;
+    try{
+      _enabled=prefs.getBool(_enabledKey)??true;
+      if(_enabled){
+        for(final entry in (prefs.getStringList(_queueKey)??const <String>[]).take(16)){
+          if(_valid(entry)&&!_queue.contains(entry))_queue.add(entry);
+        }
+      }else{unawaited(_persist());}
+    }catch(_){}
+  }
+  static bool _valid(String entry){
+    final parts=entry.split('|');
+    if(parts.length!=2)return false;
+    final build=int.tryParse(parts[0]);
+    return build!=null&&build>=802&&build<=100000&&codes.contains(parts[1])&&parts[1]!='test';
+  }
+  static Future<void> _persist() async{
+    try{await _prefs?.setStringList(_queueKey,List<String>.of(_queue));}catch(_){}
+  }
+  static Future<bool> setEnabled(bool value) async{
+    _enabled=value;
+    if(!value){_queue.clear();_last.clear();await _persist();}
+    try{
+      final saved=await _prefs?.setBool(_enabledKey,value)??false;
+      if(value){_retryAt=null;unawaited(flush());}
+      return saved;
+    }catch(_){return false;}
+  }
+  static void record(String code){
+    if(!_enabled||!Directory.configured||!codes.contains(code)||code=='test')return;
+    try{
+      final now=DateTime.now();
+      final previous=_last[code];
+      if(previous!=null&&now.difference(previous)<const Duration(minutes:5))return;
+      final entry='$appReleaseBuild|$code';
+      if(_queue.length>=16||_queue.contains(entry))return;
+      _last[code]=now;_queue.add(entry);
+      unawaited(_persist());
+      unawaited(flush());
+    }catch(_){}
+  }
+  static String directoryCode(Object error){
+    if(LocalDataCache.accessDenied(error))return 'directory_access';
+    if(error is TimeoutException||error.toString().contains('TimeoutException'))return 'directory_timeout';
+    final message=error.toString();
+    if(message.contains('SocketException')||message.contains('ClientException')||
+      message.contains('Failed host lookup')||message.contains('HandshakeException'))return 'directory_network';
+    return 'directory_response';
+  }
+  static String message(String code)=>const <String,String>{
+    'directory_access':'تعذر الوصول إلى بيانات الخدمة.',
+    'directory_timeout':'استغرق الاتصال وقتاً أطول من المتوقع.',
+    'directory_network':'الإنترنت أو الخادم غير متاح حالياً.',
+    'directory_response':'تعذر تحميل بيانات الخدمة. حاول مرة أخرى.',
+  }[code]??'تعذر إكمال العملية.';
+  // null means delivery failed; false means the server declined the event.
+  static Future<bool?> _send(int build,String code) async{
+    if(!_enabled||!Directory.configured)return null;
+    try{
+      final response=await http.post(Directory.endpoint('rpc/khidmatak_record_health'),
+        headers:Directory.headers,body:jsonEncode({'p_build':build,'p_event':code}))
+        .timeout(const Duration(seconds:6));
+      if(response.statusCode!=200)return null;
+      final result=jsonDecode(response.body);
+      return result is bool?result:null;
+    }catch(_){return null;}
+  }
+  static Future<void> flush() async{
+    if(!_enabled||_sending||_queue.isEmpty||!Directory.configured)return;
+    if(_retryAt?.isAfter(DateTime.now())==true)return;
+    _sending=true;
+    try{
+      for(int i=0;i<3&&_enabled&&_queue.isNotEmpty;i++){
+        final entry=_queue.first;
+        final parts=entry.split('|');
+        final result=await _send(int.parse(parts[0]),parts[1]);
+        if(result==null){
+          // Optional migration or offline: fail silently, retry later.
+          _retryAt=DateTime.now().add(const Duration(minutes:2));break;
+        }
+        // A server-side rate-limit decline is not retried.
+        if(_queue.isNotEmpty&&_queue.first==entry){_queue.removeAt(0);await _persist();}
+      }
+    }catch(_){_retryAt=DateTime.now().add(const Duration(minutes:2));}
+    finally{_sending=false;}
+  }
+  static Future<bool> sendTest() async{
+    final now=DateTime.now();
+    if(!_enabled||_testing||!Directory.configured||
+      (_lastTest!=null&&now.difference(_lastTest!)<const Duration(seconds:10)))return false;
+    _testing=true;_lastTest=now;
+    try{return await _send(appReleaseBuild,'test')==true;}
+    finally{_testing=false;}
+  }
+}
+
+class HealthSettings extends StatefulWidget {
+  const HealthSettings({super.key});
+  @override State<HealthSettings> createState()=>_HealthSettingsState();
+}
+class _HealthSettingsState extends State<HealthSettings>{
+  bool saving=false,testing=false;
+  Future<void> change(bool value) async{
+    setState(()=>saving=true);
+    final ok=await AppHealth.setEnabled(value);
+    if(!mounted)return;
+    setState(()=>saving=false);
+    if(!ok)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر حفظ إعداد التشخيص.')));
+  }
+  Future<void> test() async{
+    setState(()=>testing=true);
+    final ok=await AppHealth.sendTest();
+    if(!mounted)return;
+    setState(()=>testing=false);
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content:Text(ok
+      ?'وصل تقرير الاختبار. يمكنك مراجعته في لوحة الإدارة.'
+      :'لم يؤكد الخادم استلام الاختبار. تحقق من الاتصال وملف SQL ثم حاول لاحقاً.')));
+  }
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context),child:Column(children:[
+      SwitchListTile(
+        secondary:Icon(Icons.health_and_safety_outlined,color:accentColor(context)),
+        title:const Text('تشخيص التطبيق'),
+        subtitle:const Text('إرسال رموز الأخطاء التقنية فقط للمساعدة في إصلاحها.'),
+        value:AppHealth.enabled,onChanged:saving||testing?null:change),
+      const Divider(height:1,indent:15,endIndent:15),
+      ListTile(leading:Icon(Icons.bug_report_outlined,color:accentColor(context)),
+        title:const Text('إرسال تقرير اختبار'),
+        subtitle:const Text('اختبار الاتصال بنظام رصد الأعطال دون إيقاف التطبيق'),
+        enabled:AppHealth.enabled&&!testing&&!saving&&Directory.configured,
+        trailing:testing?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
+          const Icon(Icons.chevron_left_rounded),
+        onTap:AppHealth.enabled&&!testing&&!saving&&Directory.configured?test:null),
+    ]),
+  );
+}
+
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
+  AppHealth.init(prefs);
+  FlutterError.onError=(details){
+    if(!kReleaseMode)FlutterError.presentError(details);
+    AppHealth.record('flutter_ui');
+  };
+  PlatformDispatcher.instance.onError=(error,stack){
+    AppHealth.record('dart_async');
+    // Preserve normal debugger error reporting in development builds.
+    return kReleaseMode;
+  };
+  if(kReleaseMode){
+    ErrorWidget.builder=(_)=>const Directionality(
+      textDirection:TextDirection.rtl,child:ColoredBox(color:paper,
+        child:Center(child:Text('حدث خطأ. حاول العودة والتحديث.',
+          maxLines:2,overflow:TextOverflow.ellipsis,textAlign:TextAlign.center,
+          style:TextStyle(color:ink,fontSize:13)))));
+  }
   runApp(Khidmatak(prefs: prefs));
+  unawaited(AppHealth.flush());
 }
 
 class Khidmatak extends StatefulWidget {
@@ -932,6 +1119,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     unawaited(load());
     _statusTimer=Timer.periodic(const Duration(seconds:60),(_){
       if(!_foreground||!mounted)return;
+      unawaited(AppHealth.flush());
       final snapshot=_directory.value;
       final refreshDue=!demo&&!LocalDataCache.fresh(snapshot?.updatedAt,const Duration(minutes:5));
       if(snapshot?.cached==true||error!=null||_adsFailed||refreshDue){
@@ -943,7 +1131,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     _foreground=state==AppLifecycleState.resumed;
-    if(_foreground&&mounted)unawaited(load());
+    if(_foreground&&mounted){unawaited(AppHealth.flush());unawaited(load());}
   }
   @override void dispose(){
     _statusTimer?.cancel();
@@ -1093,9 +1281,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       // Only a fully decoded, successful server response replaces saved data.
       // A genuine empty result also replaces previous entries (e.g. admin removal).
       unawaited(_cache.write('directory',{'categories':results[0],'technicians':results[1]},now));
+      unawaited(AppHealth.flush());
     }catch(e){
-      final detail=e.toString().replaceAll(apiKey,'[API key]');
-      debugPrint('KHIDMATAK directory error: $detail');
+      final code=AppHealth.directoryCode(e);
+      AppHealth.record(code);
+      final detail=AppHealth.message(code);
       if(!mounted)return;
       final previous=_directory.value;
       setState((){
@@ -1104,7 +1294,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           _setDirectory(DirectorySnapshot(previous.categories,previous.technicians,previous.updatedAt,cached:true));
           error=null;
         }else{
-          _setDirectory(null);error=detail;unawaited(_cache.clear('directory'));
+          _setDirectory(null);error='$detail\n$code';unawaited(_cache.clear('directory'));
         }
       });
     }finally{
@@ -1325,6 +1515,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   ]);
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     const JoinTechnicianCard(),
+    const SizedBox(height:12),
+    const HealthSettings(),
     const SizedBox(height:12),
     const ShareAppCard(),
     const SizedBox(height:12),
@@ -1688,6 +1880,8 @@ const privacySections=<PolicySection>[
     'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة وصور الأعمال إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
   PolicySection('البلاغات والاتصال بالخادم',
     'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
+  PolicySection('تشخيص الأخطاء التقنية',
+    'يمكن للتطبيق إرسال تصنيف مختصر للخطأ ورقم إصدار البناء إلى نظام التشخيص، مع وقت الاستلام الذي يحدده الخادم. لا تُرسل رسائل الأخطاء الخام أو سجل الاستدعاءات أو أرقام الهواتف أو معرّفات الأجهزة أو الموقع من خلال هذا النظام. التقارير مجمّعة، وتُزال السجلات القديمة عند استقبال تقارير جديدة بعد نحو 30 يوماً. يمكنك إيقاف التشخيص من الإعدادات؛ عند الإيقاف تُزال التقارير المحلية المعلقة ولا تُرسل تقارير جديدة، وقد يكمل طلب بدأ قبل الإيقاف. سجلات الاتصال التقنية العادية لخدمة الاستضافة منفصلة عن نظام التشخيص.'),
   PolicySection('المشاركة والروابط الخارجية',
     'عند اختيار الاتصال أو واتساب أو مشاركة المحتوى أو فتح إعلان خارجي، ينتقل التحكم إلى التطبيق أو الموقع الذي تختاره. يخضع استخدام هذه الخدمات الخارجية لسياسات مزوديها. وقد تُحمّل الصور والإعلانات من خوادم خارجية تستقبل بيانات الاتصال التقنية. لا يضيف الإصدار الحالي نظام تتبع إعلاني مخصصاً داخل التطبيق.'),
   PolicySection('الحماية والاحتفاظ والحذف',
@@ -1953,7 +2147,8 @@ class Avatar extends StatelessWidget {
   @override Widget build(BuildContext context){
     final fallback=Container(width:size,height:size,color:gold.withOpacity(.16),
       child:Icon(Icons.person_outline_rounded,size:size*.53,color:Theme.of(context).colorScheme.primary));
-    final photo=tech.photo;
+    final photoUri=Uri.tryParse(tech.photo??'');
+    final photo=photoUri!=null&&photoUri.scheme=='https'&&photoUri.host.isNotEmpty&&photoUri.userInfo.isEmpty?photoUri.toString():null;
     return ClipRRect(borderRadius:BorderRadius.circular(size*.30),child:photo==null||photo.isEmpty?fallback:
       CachedNetworkImage(imageUrl:photo,width:size,height:size,fit:BoxFit.cover,
         memCacheWidth:(size*MediaQuery.of(context).devicePixelRatio).ceil().clamp(64,320).toInt(),
@@ -2148,7 +2343,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
     )));
     if(answer==null||widget.directory.value?.technician(widget.tech.id)==null)return;
     try{await Directory.report(widget.tech.id,answer);if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم إرسال البلاغ للمراجعة.')));}
-    catch(_){if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('لم يرسل البلاغ. حاول لاحقاً.')));}
+    catch(_){AppHealth.record('report_send');if(mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('لم يرسل البلاغ. حاول لاحقاً.')));}
   }
   @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
     valueListenable:widget.directory,builder:(context,snapshot,_){
