@@ -99,8 +99,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.8';
-const appReleaseBuild = 808;
+const appVersion = '8.9';
+const appReleaseBuild = 809;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -769,6 +769,7 @@ class _KhidmatakState extends State<Khidmatak> {
   );
 }
 
+// Onboarding: the approved staggered gold Bento artwork, without a skip action.
 class Onboarding extends StatefulWidget {
   final VoidCallback onDone;
   const Onboarding({super.key,required this.onDone});
@@ -778,29 +779,175 @@ class _OnboardingState extends State<Onboarding> {
   final controller=PageController();
   int page=0;
   static const items=[
-    ('كل خدماتك في مكان واحد','تصفح أقسام التكييف والكهرباء والسباكة والتنظيف والمزيد.',Icons.home_repair_service_rounded),
-    ('اختر الفني المناسب','اعرض الفنيين حسب اختصاصهم ومنطقة عملهم.',Icons.location_on_outlined),
-    ('تواصل مباشرة','اقرأ تفاصيل الخدمة واتصل بالفني أو تواصل معه عبر واتساب.',Icons.phone_in_talk_rounded),
+    ('كل خدماتك في مكان واحد','اختر الخدمة التي تحتاجها.'),
+    ('اختر الفني المناسب','اعثر على الفني حسب التخصص ومنطقة عمله في شمال البصرة.'),
+    ('تواصل مباشرة','اتصل بالفني أو تواصل معه عبر واتساب.'),
   ];
   @override void dispose(){controller.dispose();super.dispose();}
-  @override Widget build(BuildContext context)=>Scaffold(
-    body:SafeArea(child:Padding(padding:const EdgeInsets.all(24),child:Column(children:[
-      Align(alignment:AlignmentDirectional.centerEnd,child:TextButton(onPressed:widget.onDone,child:const Text('تخطي'))),
-      const Brand(),
-      Expanded(child:PageView.builder(controller:controller,itemCount:items.length,onPageChanged:(v)=>setState(()=>page=v),
-        itemBuilder:(context,i)=>Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-          Container(width:145,height:145,decoration:BoxDecoration(color:gold.withOpacity(.2),shape:BoxShape.circle),
-            child:Icon(items[i].$3,size:72,color:Theme.of(context).colorScheme.primary)),
-          const SizedBox(height:32),Text(items[i].$1,style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold),textAlign:TextAlign.center),
-          const SizedBox(height:12),Text(items[i].$2,textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodyLarge),
-        ]))),
-      Row(mainAxisAlignment:MainAxisAlignment.center,children:List.generate(items.length,(i)=>AnimatedContainer(
-        duration:const Duration(milliseconds:220),width:page==i?24:8,height:8,margin:const EdgeInsets.all(4),
-        decoration:BoxDecoration(color:page==i?gold:Colors.grey.shade400,borderRadius:BorderRadius.circular(20))))),
-      const SizedBox(height:25),
-      SizedBox(width:double.infinity,child:FilledButton(onPressed:page==items.length-1?widget.onDone:()=>controller.nextPage(duration:const Duration(milliseconds:300),curve:Curves.easeOutCubic),child:Text(page==items.length-1?'ابدأ الآن':'التالي'))),
-    ]))),
-  );
+  @override Widget build(BuildContext context){
+    final dark=isNight(context);
+    final reduceMotion=MediaQuery.of(context).disableAnimations;
+    final canvasColor=dark?const Color(0xFF101715):paper;
+    final inkColor=dark?const Color(0xFFF5F4F0):ink;
+    final primary=accentColor(context);
+    return Scaffold(
+      backgroundColor:canvasColor,
+      body:AnnotatedRegion<SystemUiOverlayStyle>(
+        value:SystemUiOverlayStyle(statusBarColor:canvasColor,
+          statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
+          statusBarBrightness:dark?Brightness.dark:Brightness.light,
+          systemNavigationBarColor:canvasColor,
+          systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark),
+        child:DecoratedBox(
+          decoration:BoxDecoration(gradient:RadialGradient(
+            center:const Alignment(0,-.17),radius:1.04,
+            colors:dark?const [Color(0xFF212B26),Color(0xFF101715)]
+              :const [Color(0xFFFFFFFF),Color(0xFFF2EFE6)])),
+          child:SafeArea(child:LayoutBuilder(builder:(context,outer){
+            final compact=outer.maxHeight<560;
+            final padding=outer.maxWidth<330?16.0:24.0;
+            return Padding(padding:EdgeInsets.fromLTRB(padding,compact?9:24,padding,compact?12:22),
+              child:Column(children:[
+                const Brand(),
+                SizedBox(height:compact?4:14),
+                Expanded(child:PageView.builder(
+                  controller:controller,itemCount:items.length,
+                  onPageChanged:(v)=>setState(()=>page=v),
+                  itemBuilder:(context,i)=>LayoutBuilder(builder:(context,box){
+                    final artworkWidth=(box.maxHeight*.66).clamp(168.0,348.0)
+                      .toDouble().clamp(0.0,box.maxWidth).toDouble();
+                    return SingleChildScrollView(
+                      padding:const EdgeInsets.symmetric(vertical:10),
+                      child:ConstrainedBox(constraints:BoxConstraints(minHeight:(box.maxHeight-20).clamp(0.0,double.infinity).toDouble()),
+                        child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+                          Center(child:SizedBox(width:artworkWidth,
+                            child:AspectRatio(aspectRatio:1.08,
+                              child:OnboardingBentoArtwork(step:i,active:page==i)))),
+                          SizedBox(height:compact?18:30),
+                          Text(items[i].$1,textAlign:TextAlign.center,
+                            style:TextStyle(color:inkColor,fontWeight:FontWeight.w800,
+                              fontSize:compact?23:27,height:1.35)),
+                          const SizedBox(height:11),
+                          Container(width:42,height:3,decoration:BoxDecoration(
+                            color:primary,borderRadius:BorderRadius.circular(9))),
+                          const SizedBox(height:12),
+                          ConstrainedBox(constraints:const BoxConstraints(maxWidth:355),
+                            child:Text(items[i].$2,textAlign:TextAlign.center,
+                              style:TextStyle(color:subtleText(context),fontSize:15,height:1.55))),
+                        ]),
+                      ),
+                    );
+                  }),
+                )),
+                SizedBox(height:compact?7:14),
+                Semantics(label:'صفحة ${page+1} من ${items.length}',
+                  child:ExcludeSemantics(child:Row(mainAxisAlignment:MainAxisAlignment.center,
+                    children:List.generate(items.length,(i)=>AnimatedContainer(
+                      duration:reduceMotion?Duration.zero:const Duration(milliseconds:220),
+                      width:page==i?26:8,height:8,margin:const EdgeInsets.symmetric(horizontal:4),
+                      decoration:BoxDecoration(color:page==i?primary:subtleText(context).withOpacity(.45),
+                        borderRadius:BorderRadius.circular(20))))))),
+                SizedBox(height:compact?12:22),
+                SizedBox(width:double.infinity,child:FilledButton(
+                  style:FilledButton.styleFrom(backgroundColor:gold,foregroundColor:ink,
+                    minimumSize:Size(0,compact?48:54),padding:const EdgeInsets.symmetric(vertical:14,horizontal:16),
+                    shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16)),
+                    textStyle:const TextStyle(fontWeight:FontWeight.w800,fontSize:16)),
+                  onPressed:page==items.length-1?widget.onDone:(){
+                    if(!controller.hasClients)return;
+                    if(reduceMotion){controller.jumpToPage(page+1);}
+                    else{controller.nextPage(duration:const Duration(milliseconds:300),curve:Curves.easeOutCubic);}
+                  },
+                  child:Text(page==items.length-1?'ابدأ الآن':'التالي',textAlign:TextAlign.center),
+                )),
+              ]),
+            );
+          })),
+        ),
+      ),
+    );
+  }
+}
+
+// A native Flutter geometric illustration, so the five elegant cards scale
+// without images, a network connection, or a new dependency. Each step has
+// meaningful icons and a short one-time staggered movement.
+class OnboardingBentoArtwork extends StatelessWidget {
+  final int step;
+  final bool active;
+  const OnboardingBentoArtwork({super.key,required this.step,required this.active});
+  static const layouts=<List<IconData>>[
+    [Icons.ac_unit_rounded,Icons.electric_bolt_rounded,Icons.handyman_rounded,
+      Icons.construction_rounded,Icons.home_repair_service_rounded],
+    [Icons.location_on_outlined,Icons.search_rounded,Icons.person_outline_rounded,
+      Icons.grid_view_rounded,Icons.favorite_border_rounded],
+    [Icons.call_rounded,Icons.chat_outlined,Icons.phone_in_talk_rounded,
+      Icons.person_outline_rounded,Icons.share_outlined],
+  ];
+  // x, y, width, height are fractions of the illustration area.
+  static const slots=<List<double>>[
+    [.14,.055,.365,.285],
+    [.552,.145,.365,.285],
+    [.065,.375,.455,.338],
+    [.553,.468,.378,.285],
+    [.325,.778,.435,.195],
+  ];
+  @override Widget build(BuildContext context){
+    final dark=isNight(context);
+    final reduceMotion=MediaQuery.of(context).disableAnimations;
+    return ExcludeSemantics(child:LayoutBuilder(builder:(context,box){
+      final w=box.maxWidth,h=box.maxHeight;
+      return Stack(clipBehavior:Clip.none,children:[
+        Positioned.fill(child:DecoratedBox(decoration:BoxDecoration(
+          gradient:RadialGradient(radius:.78,colors:[
+            gold.withOpacity(dark ? .14 : .24),gold.withOpacity(0),
+          ])))),
+        for(int i=0;i<slots.length;i++)
+          Positioned(left:w*slots[i][0],top:h*slots[i][1],
+            width:w*slots[i][2],height:h*slots[i][3],
+            child:TweenAnimationBuilder<double>(
+              key:ValueKey('bento-$step-$i-$active-$reduceMotion'),
+              tween:Tween<double>(begin:active&&!reduceMotion?0.0:1.0,end:1.0),
+              duration:active&&!reduceMotion?Duration(milliseconds:360+i*65):Duration.zero,
+              curve:Curves.easeOutCubic,
+              builder:(context,t,child)=>Opacity(opacity:.25+.75*t,
+                child:Transform.translate(offset:Offset(0,9*(1-t)),
+                  child:Transform.scale(scale:.92+.08*t,child:child))),
+              child:_OnboardingBentoTile(icon:layouts[step][i],highlight:i==0||i==2||i==3),
+            )),
+      ]);
+    }));
+  }
+}
+class _OnboardingBentoTile extends StatelessWidget {
+  final IconData icon;
+  final bool highlight;
+  const _OnboardingBentoTile({required this.icon,required this.highlight});
+  @override Widget build(BuildContext context){
+    final dark=isNight(context);
+    return LayoutBuilder(builder:(context,box){
+      final side=box.biggest.shortestSide;
+      final bright=dark?gold:mutedGold;
+      return DecoratedBox(
+        decoration:BoxDecoration(
+          borderRadius:BorderRadius.circular(side*.21),
+          gradient:LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+            colors:dark?[
+              highlight?const Color(0xFF3B3C2D):const Color(0xFF282F2B),
+              const Color(0xFF131C18),
+            ]:[
+              highlight?const Color(0xFFFFF8E7):Colors.white,
+              const Color(0xFFF0EDE3),
+            ]),
+          border:Border.all(color:highlight?bright.withOpacity(dark ? .78 : .48):borderColor(context),width:1.1),
+          boxShadow:[
+            BoxShadow(color:Colors.black.withOpacity(dark ? .20 : .07),blurRadius:13,offset:const Offset(0,5)),
+            if(highlight)BoxShadow(color:gold.withOpacity(dark ? .18 : .15),blurRadius:12,spreadRadius:.2),
+          ]),
+        child:Center(child:Icon(icon,color:bright,size:side*.56)),
+      );
+    });
+  }
 }
 // Brand identity: home roof, the letter K, and an integrated wrench.
 // The approved mark is redrawn as a scalable Flutter path so no image assets,
