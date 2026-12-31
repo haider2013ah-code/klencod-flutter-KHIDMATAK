@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart' show kReleaseMode, compute;
@@ -111,8 +112,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.11';
-const appReleaseBuild = 811;
+const appVersion = '8.12';
+const appReleaseBuild = 812;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -1893,6 +1894,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     const JoinTechnicianCard(),
     const SizedBox(height:12),
+    const ApplicationTrackingCard(),
+    const SizedBox(height:12),
     const HealthSettings(),
     const SizedBox(height:12),
     const ShareAppCard(),
@@ -2157,6 +2160,305 @@ class JoinTechnicianCard extends StatelessWidget {
   );
 }
 
+// A random 128-bit tracking capability. It is not a public request number.
+// The raw code stays on the device; Supabase retains only a SHA-256 digest.
+String createApplicationTrackingCode(){
+  final random=Random.secure();
+  return List.generate(16,(_)=>random.nextInt(256).toRadixString(16).padLeft(2,'0')).join();
+}
+String? normalizeApplicationTrackingCode(String value){
+  final code=value.trim().toLowerCase().replaceAll(RegExp(r'[\s-]'),'');
+  return RegExp(r'^[0-9a-f]{32}$').hasMatch(code)?code:null;
+}
+String displayApplicationTrackingCode(String code)=>
+  [for(var i=0;i<32;i+=8)code.substring(i,i+8)].join('-');
+
+class ApplicationTrackingStore{
+  static const key='kh_application_tracking_codes_v1';
+  static List<String> fromPrefs(SharedPreferences prefs){
+    final list=prefs.getStringList(key)??const <String>[];
+    return list.map(normalizeApplicationTrackingCode).whereType<String>().toSet().take(10).toList();
+  }
+  static Future<List<String>> saved() async =>
+    fromPrefs(await SharedPreferences.getInstance());
+  static Future<bool> remember(String code) async{
+    final normalized=normalizeApplicationTrackingCode(code);
+    if(normalized==null)return false;
+    final prefs=await SharedPreferences.getInstance();
+    return prefs.setStringList(key,[normalized,...fromPrefs(prefs).where((v)=>v!=normalized)].take(10).toList());
+  }
+  static Future<bool> forget(String code) async{
+    final prefs=await SharedPreferences.getInstance();
+    return prefs.setStringList(key,fromPrefs(prefs).where((v)=>v!=code).toList());
+  }
+}
+
+class ApplicationTrackingResult{
+  final String status,reason;
+  final DateTime? created,reviewed;
+  final bool published;
+  const ApplicationTrackingResult(this.status,this.reason,this.created,this.reviewed,this.published);
+  factory ApplicationTrackingResult.parse(dynamic raw){
+    if(raw is! Map)throw const FormatException('invalid response');
+    final status=raw['status'];
+    if(status is! String||!['pending','approved','rejected','not_found'].contains(status)){
+      throw const FormatException('invalid status');
+    }
+    DateTime? parseDate(dynamic value)=>value is String?DateTime.tryParse(value)?.toLocal():null;
+    final reason=status=='rejected'&&raw['rejection_reason'] is String?raw['rejection_reason'] as String:'';
+    return ApplicationTrackingResult(status,reason,parseDate(raw['created_at']),parseDate(raw['reviewed_at']),
+      status=='approved'&&raw['published']==true);
+  }
+}
+
+class ApplicationTrackingCard extends StatelessWidget{
+  const ApplicationTrackingCard({super.key});
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context,radius:20),
+    child:Material(color:Colors.transparent,borderRadius:BorderRadius.circular(20),child:InkWell(
+      borderRadius:BorderRadius.circular(20),
+      onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ApplicationTrackingPage())),
+      child:Padding(padding:const EdgeInsets.all(16),child:Row(children:[
+        Container(width:52,height:52,decoration:BoxDecoration(
+          color:accentWash(context),borderRadius:BorderRadius.circular(15),
+        ),child:Icon(Icons.track_changes_rounded,color:accentColor(context),size:27)),
+        const SizedBox(width:12),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Text('متابعة طلب الانضمام',style:Theme.of(context).textTheme.titleMedium),
+          const SizedBox(height:4),
+          Text('تحقق من حالة طلبك ونتيجة المراجعة.',style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        ])),
+        const SizedBox(width:8),
+        Icon(Icons.arrow_forward_ios_rounded,color:accentColor(context),size:20),
+      ]))),
+    ),
+  );
+}
+
+class ApplicationTrackingCodeCard extends StatelessWidget{
+  final String code;
+  const ApplicationTrackingCodeCard({super.key,required this.code});
+  @override Widget build(BuildContext context)=>Container(
+    padding:const EdgeInsets.all(16),decoration:panelDecoration(context,radius:18),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Text('رمز المتابعة الخاص بك',style:Theme.of(context).textTheme.titleMedium),
+      const SizedBox(height:12),
+      SelectableText(displayApplicationTrackingCode(code),
+        textDirection:TextDirection.ltr,textAlign:TextAlign.center,
+        style:Theme.of(context).textTheme.bodyLarge?.copyWith(fontFamily:'monospace',fontWeight:FontWeight.w700,
+          color:accentColor(context),height:1.55)),
+      const SizedBox(height:12),
+      OutlinedButton.icon(
+        onPressed:() async{
+          try{
+            await Clipboard.setData(ClipboardData(text:displayApplicationTrackingCode(code)));
+            if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ رمز المتابعة')));
+          }catch(_){
+            if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر النسخ. يمكنك تحديد الرمز ونسخه يدوياً.')));
+          }
+        },
+        icon:const Icon(Icons.copy_rounded),label:const Text('نسخ الرمز')),
+      const SizedBox(height:6),
+      Text('احتفظ بنسخة خاصة من الرمز لاستعماله عند تغيير الهاتف. لا تشاركه مع الآخرين.',
+        textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+    ]),
+  );
+}
+
+class ApplicationTrackingPage extends StatefulWidget{
+  final String? initialCode;
+  const ApplicationTrackingPage({super.key,this.initialCode});
+  @override State<ApplicationTrackingPage> createState()=>_ApplicationTrackingPageState();
+}
+class _ApplicationTrackingPageState extends State<ApplicationTrackingPage>{
+  final controller=TextEditingController();
+  List<String> savedCodes=[];
+  String? error,saveNotice,checkedCode;
+  ApplicationTrackingResult? result;
+  bool loadingSaved=true,checking=false,forgetting=false;
+  bool get busy=>loadingSaved||checking||forgetting;
+  @override void initState(){super.initState();loadSaved();}
+  @override void dispose(){controller.dispose();super.dispose();}
+  Future<void> loadSaved() async{
+    List<String> list=[];
+    try{list=await ApplicationTrackingStore.saved();}catch(_){}
+    if(!mounted)return;
+    final first=normalizeApplicationTrackingCode(widget.initialCode??'')??(list.isEmpty?null:list.first);
+    setState((){
+      savedCodes=list;
+      if(first!=null)controller.text=displayApplicationTrackingCode(first);
+      loadingSaved=false;
+    });
+    if(first!=null)await check();
+  }
+  Future<void> check() async{
+    if(busy)return;
+    FocusScope.of(context).unfocus();
+    final code=normalizeApplicationTrackingCode(controller.text);
+    if(code==null){setState((){result=null;checkedCode=null;error='أدخل رمز المتابعة الكامل المكون من 32 حرفاً ورقماً.';saveNotice=null;});return;}
+    setState((){checking=true;error=null;saveNotice=null;result=null;checkedCode=null;});
+    try{
+      if(!Directory.configured)throw Exception();
+      // POST keeps the secret capability out of URLs and URL histories.
+      final response=await http.post(Directory.endpoint('rpc/khidmatak_application_tracking'),
+        headers:Directory.headers,body:jsonEncode({'p_tracking_code':code})).timeout(const Duration(seconds:20));
+      if(!mounted)return;
+      if(response.statusCode<200||response.statusCode>=300){
+        Map<String,dynamic> body={};
+        try{body=Map<String,dynamic>.from(jsonDecode(response.body) as Map);}catch(_){}
+        setState(()=>error=body['code']=='PGRST202'||body['code']=='42883'
+          ?'ميزة متابعة الطلب غير متاحة حالياً. يرجى التواصل مع الإدارة.'
+          :'تعذر الاستعلام عن الطلب. حاول مجدداً.');
+        return;
+      }
+      final entry=ApplicationTrackingResult.parse(jsonDecode(response.body));
+      if(entry.status!='not_found'){
+        bool remembered=false;
+        try{
+          remembered=await ApplicationTrackingStore.remember(code);
+          if(remembered){
+            final saved=await ApplicationTrackingStore.saved();
+            if(mounted)setState(()=>savedCodes=saved);
+          }
+        }catch(_){}
+        if(!mounted)return;
+        if(!remembered)saveNotice='لم يُحفظ الرمز على الهاتف. انسخه للاحتفاظ به.';
+      }
+      if(!mounted)return;
+      setState((){result=entry;checkedCode=code;controller.text=displayApplicationTrackingCode(code);});
+    }catch(_){
+      if(mounted)setState(()=>error='تعذر الاتصال بالخادم. تحقق من الإنترنت واضغط تحديث الحالة.');
+    }finally{if(mounted)setState(()=>checking=false);}
+  }
+  Future<void> forgetCode(String code) async{
+    if(busy||!savedCodes.contains(code))return;
+    final confirm=await showDialog<bool>(context:context,builder:(ctx)=>AlertDialog(
+      title:const Text('إزالة الرمز المحفوظ؟'),
+      content:const Text('سيُزال الرمز من هذا الهاتف فقط ولن يُلغى الطلب. تأكد من حفظ نسخة منه.'),
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('إلغاء')),
+        FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('إزالة')),
+      ],
+    ));
+    if(confirm!=true||!mounted)return;
+    setState(()=>forgetting=true);
+    try{
+      if(!await ApplicationTrackingStore.forget(code))throw Exception();
+      final updated=await ApplicationTrackingStore.saved();
+      if(!mounted)return;
+      setState((){
+        savedCodes=updated;controller.clear();result=null;checkedCode=null;error=null;saveNotice=null;
+      });
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تمت إزالة الرمز من هذا الهاتف')));
+    }catch(_){
+      if(mounted)setState(()=>error='تعذر إزالة الرمز. حاول مجدداً.');
+    }finally{if(mounted)setState(()=>forgetting=false);}
+  }
+  void setCode(String next){
+    if(busy)return;
+    setState((){
+      controller.text=displayApplicationTrackingCode(next);
+      result=null;checkedCode=null;error=null;saveNotice=null;
+    });
+    check();
+  }
+  Widget statusPanel(ApplicationTrackingResult data){
+    final theme=Theme.of(context);
+    final dark=isNight(context);
+    final color=data.status=='approved'?(dark?const Color(0xFF91D8B1):const Color(0xFF236844)):
+      data.status=='rejected'?theme.colorScheme.error:accentColor(context);
+    final icon=data.status=='approved'?Icons.check_circle_outline_rounded:
+      data.status=='rejected'?Icons.cancel_outlined:
+      data.status=='not_found'?Icons.search_off_rounded:Icons.hourglass_top_rounded;
+    final title=data.status=='approved'?(data.published?'تم القبول والنشر':'تم قبول الطلب'):
+      data.status=='rejected'?'تم رفض الطلب':data.status=='not_found'?'لم نعثر على الطلب':'قيد المراجعة';
+    final subtitle=data.status=='approved'?(data.published?'ملفك متاح الآن في دليل خدماتك.':'تمت الموافقة سابقاً؛ الملف غير معروض حالياً. تواصل مع الإدارة عند الحاجة.'):
+      data.status=='rejected'?'راجعت الإدارة طلبك ولم توافق عليه.':
+      data.status=='not_found'?'تأكد من كتابة الرمز كاملاً. إذا لم يكن إرسال الطلب مؤكداً، حاول مجدداً بعد التحقق من الاتصال.':
+      'وصل طلبك إلى الإدارة وننتظر نتيجة المراجعة.';
+    final fmt=MaterialLocalizations.of(context);
+    return Container(padding:const EdgeInsets.all(18),decoration:panelDecoration(context,radius:20),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Center(child:Container(width:76,height:76,decoration:BoxDecoration(color:color.withOpacity(.13),shape:BoxShape.circle),
+          child:Icon(icon,color:color,size:40))),
+        const SizedBox(height:14),
+        Text(title,textAlign:TextAlign.center,style:theme.textTheme.titleLarge?.copyWith(color:color)),
+        const SizedBox(height:8),
+        Text(subtitle,textAlign:TextAlign.center,style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        if(data.status=='rejected')...[
+          const SizedBox(height:16),
+          Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:color.withOpacity(.08),borderRadius:BorderRadius.circular(13)),
+            child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text('سبب الرفض',style:theme.textTheme.titleMedium?.copyWith(color:color)),
+              const SizedBox(height:6),
+              SelectableText(data.reason.trim().isEmpty?'لم يُذكر سبب. تواصل مع الإدارة.':data.reason),
+            ])),
+        ],
+        if(data.created!=null||data.reviewed!=null)...[
+          const SizedBox(height:16),const Divider(),
+          if(data.created!=null)ListTile(contentPadding:EdgeInsets.zero,dense:true,
+            leading:Icon(Icons.calendar_today_outlined,color:accentColor(context),size:20),
+            title:const Text('تاريخ إرسال الطلب'),trailing:Text(fmt.formatMediumDate(data.created!))),
+          if(data.reviewed!=null)ListTile(contentPadding:EdgeInsets.zero,dense:true,
+            leading:Icon(Icons.event_available_outlined,color:accentColor(context),size:20),
+            title:const Text('تاريخ المراجعة'),trailing:Text(fmt.formatMediumDate(data.reviewed!))),
+        ],
+      ]),
+    );
+  }
+  @override Widget build(BuildContext context){
+    final code=normalizeApplicationTrackingCode(controller.text);
+    final theme=Theme.of(context);
+    return Scaffold(appBar:AppBar(title:const Text('متابعة الطلب')),
+      body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
+        Container(padding:const EdgeInsets.all(16),decoration:panelDecoration(context,radius:20),
+          child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Text('رمز المتابعة',style:theme.textTheme.titleMedium),
+            const SizedBox(height:6),
+            Text('أدخل الرمز الذي حصلت عليه بعد إرسال طلب الانضمام.',style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+            const SizedBox(height:14),
+            if(loadingSaved)const LinearProgressIndicator(),
+            if(savedCodes.length>1)...[
+              DropdownButtonFormField<String>(
+                key:ValueKey(code),value:code!=null&&savedCodes.contains(code)?code:null,isExpanded:true,
+                decoration:const InputDecoration(labelText:'الرموز المحفوظة'),
+                items:savedCodes.map((v)=>DropdownMenuItem(value:v,child:Text('…${v.substring(24).toUpperCase()}',textDirection:TextDirection.ltr))).toList(),
+                onChanged:busy?null:(v){if(v!=null)setCode(v);},
+              ),
+              const SizedBox(height:12),
+            ],
+            TextField(controller:controller,enabled:!busy,textDirection:TextDirection.ltr,
+              autocorrect:false,enableSuggestions:false,maxLength:80,
+              decoration:const InputDecoration(labelText:'الرمز الكامل',hintText:'XXXX…',counterText:''),
+              onChanged:(_)=>setState((){result=null;checkedCode=null;error=null;saveNotice=null;}),
+              onSubmitted:(_)=>check()),
+            const SizedBox(height:12),
+            FilledButton.icon(onPressed:busy?null:check,
+              icon:checking?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2)):
+                const Icon(Icons.refresh_rounded),
+              label:Text(checking?'جارٍ التحقق…':'تحديث الحالة')),
+            if(error!=null)...[
+              const SizedBox(height:12),
+              Text(error!,textAlign:TextAlign.center,style:TextStyle(color:theme.colorScheme.error)),
+            ],
+            if(saveNotice!=null)...[
+              const SizedBox(height:10),Text(saveNotice!,textAlign:TextAlign.center),
+            ],
+          ])),
+        const SizedBox(height:14),
+        if(result!=null&&checkedCode==code)statusPanel(result!),
+        if(code!=null)...[
+          const SizedBox(height:14),ApplicationTrackingCodeCard(code:code),
+          if(savedCodes.contains(code))TextButton.icon(
+            onPressed:busy?null:()=>forgetCode(code),icon:const Icon(Icons.delete_outline_rounded),
+            label:const Text('إزالة الرمز من هذا الهاتف')),
+        ],
+        TextButton.icon(onPressed:()=>contact(context,adminWhatsApp,true),
+          icon:const Icon(Icons.chat_outlined),label:const Text('التواصل مع الإدارة')),
+      ])));
+  }
+}
+
 String? applicationPhone(String value){
   const eastern='٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
   final normalized=value.split('').map((ch){
@@ -2219,7 +2521,8 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
   Uint8List? avatar;
   final gallery=<Uint8List>[];
   bool loading=true,picking=false,sending=false,consent=false,sameNumber=true,submitted=false;
-  String? categoryError,error;
+  String? categoryError,error,trackingCode,trackingPhone;
+  bool trackingUnconfirmed=false;
   bool get busy=>picking||sending;
   @override void initState(){super.initState();loadCategories();}
   @override void dispose(){
@@ -2269,10 +2572,25 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
     final ph=applicationPhone(phone.text)!;
     final wa=sameNumber?ph:applicationPhone(whatsapp.text)!;
     setState((){sending=true;error=null;});
+    bool requestStarted=false;
     try{
-      final r=await http.post(Directory.endpoint('rpc/khidmatak_submit_application'),
+      // Persist a new random code BEFORE sending. If the connection drops
+      // after commit, the user can still check this same request. Retry with
+      // the same code for the same phone so the server handles it once.
+      if(trackingCode==null||trackingPhone!=ph){
+        trackingCode=createApplicationTrackingCode();
+        trackingPhone=ph;
+        trackingUnconfirmed=false;
+      }
+      final code=trackingCode!;
+      if(!await ApplicationTrackingStore.remember(code)){
+        message('تعذر حفظ رمز المتابعة على هاتفك. حاول مجدداً قبل إرسال الطلب.');return;
+      }
+      if(!mounted)return;
+      requestStarted=true;
+      final r=await http.post(Directory.endpoint('rpc/khidmatak_submit_tracked_application'),
         headers:Directory.headers,
-        body:jsonEncode({'p_application':{
+        body:jsonEncode({'p_tracking_code':code,'p_application':{
           'name':name.text.trim(),'category_id':categoryId,'area':area,
           'phone':ph,'whatsapp':wa,'description':description.text.trim(),
           'details':details.text.trim(),'consent':true,
@@ -2283,24 +2601,47 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
       if(r.statusCode>=200&&r.statusCode<300){
         final result=jsonDecode(r.body);
         if(result=='received'){
-          setState((){submitted=true;avatar=null;gallery.clear();consent=false;});
+          setState((){submitted=true;trackingUnconfirmed=false;avatar=null;gallery.clear();consent=false;});
           for(final c in [name,phone,whatsapp,description,details]){c.clear();}
           return;
         }
-        if(result=='unavailable'){message('لا يمكن تسجيل طلب جديد بهذا الرقم حالياً. إذا سبق أن أرسلت طلباً أو لديك ملف، تواصل مع الإدارة.');return;}
-        if(result=='busy'){message('طلبات الانضمام ممتلئة حالياً. يرجى المحاولة لاحقاً أو التواصل مع الإدارة.');return;}
+        if(result=='unavailable'||result=='busy'){
+          if(!trackingUnconfirmed)await discardUnsentCode(code);
+          if(!mounted)return;
+          message(result=='unavailable'?'لا يمكن تسجيل طلب جديد بهذا الرقم حالياً. إذا سبق أن أرسلت طلباً أو لديك ملف، تابع طلبك أو تواصل مع الإدارة.':
+            'طلبات الانضمام ممتلئة حالياً. يرجى المحاولة لاحقاً أو التواصل مع الإدارة.');
+          return;
+        }
       }
       Map<String,dynamic> response={};
       try{response=Map<String,dynamic>.from(jsonDecode(r.body) as Map);}catch(_){}
       if(response['code']=='PGRST202'||response['code']=='42883'){
+        if(!trackingUnconfirmed)await discardUnsentCode(code);
         message('التسجيل الإلكتروني غير متاح حالياً. يمكنك التواصل مع الإدارة.');
       }else if(response['message']=='INVALID_APPLICATION'){
+        if(!trackingUnconfirmed)await discardUnsentCode(code);
         message('تحقق من الاسم والأرقام والقسم والمنطقة ثم حاول مجدداً.');
       }else if(response['message']=='INVALID_IMAGE'){
+        if(!trackingUnconfirmed)await discardUnsentCode(code);
         message('إحدى الصور غير مناسبة. أزلها واختر صورة أخرى.');
-      }else{message('تعذر إرسال الطلب. حاول مجدداً أو تواصل مع الإدارة.');}
-    }catch(_){message('لم نستطع تأكيد وصول الطلب. تحقق من الإنترنت؛ إذا كان الطلب قد وصل فلن يُسجل مرتين.');}
-    finally{if(mounted)setState(()=>sending=false);}
+      }else{
+        if(mounted)setState(()=>trackingUnconfirmed=true);
+        message('تعذر تأكيد وصول الطلب. تحقق من حالة الطلب قبل المحاولة مجدداً.');
+      }
+    }catch(_){
+      if(requestStarted){
+        if(mounted)setState(()=>trackingUnconfirmed=true);
+        message('لم نستطع تأكيد وصول الطلب. احتفظنا برمز المتابعة؛ تحقق من حالة الطلب ثم حاول مجدداً عند الحاجة.');
+      }else{message('تعذر تجهيز رمز المتابعة وحفظه. حاول مجدداً قبل الإرسال.');}
+    }finally{if(mounted)setState(()=>sending=false);}
+  }
+  Future<void> discardUnsentCode(String code) async{
+    try{await ApplicationTrackingStore.forget(code);}catch(_){}
+    // Definitively refused/invalid submissions need not remain in local history.
+    // The form retains this code for a safe retry.
+  }
+  void openTracking(){
+    Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>ApplicationTrackingPage(initialCode:trackingCode)));
   }
   Widget caption(String text)=>Padding(padding:const EdgeInsets.only(bottom:10),
     child:Text(text,style:Theme.of(context).textTheme.titleMedium));
@@ -2343,17 +2684,20 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
     final theme=Theme.of(context);
     return PopScope(canPop:!busy,child:Scaffold(
       appBar:AppBar(title:const Text('انضم كفني')),
-      body:SafeArea(child:submitted?Center(child:Padding(
-        padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
-          Container(padding:const EdgeInsets.all(24),decoration:BoxDecoration(color:accentWash(context),shape:BoxShape.circle),
-            child:Icon(Icons.check_circle_outline_rounded,color:accentColor(context),size:58)),
-          const SizedBox(height:20),Text('تم إرسال طلبك',style:theme.textTheme.headlineSmall),
-          const SizedBox(height:12),Text('طلبك قيد المراجعة. ستتواصل الإدارة معك عند الحاجة. لن يظهر ملفك للزبائن إلا بعد الموافقة.',
+      body:SafeArea(child:submitted?ListView(
+        padding:const EdgeInsets.all(24),children:[
+          Center(child:Container(padding:const EdgeInsets.all(24),decoration:BoxDecoration(color:accentWash(context),shape:BoxShape.circle),
+            child:Icon(Icons.check_circle_outline_rounded,color:accentColor(context),size:58))),
+          const SizedBox(height:20),Text('تم إرسال طلبك',textAlign:TextAlign.center,style:theme.textTheme.headlineSmall),
+          const SizedBox(height:12),Text('وصل طلبك إلى الإدارة. يمكنك متابعة حالة المراجعة دون إنشاء حساب.',
             textAlign:TextAlign.center,style:theme.textTheme.bodyMedium),
           const SizedBox(height:20),
-          SizedBox(width:double.infinity,child:FilledButton(onPressed:()=>Navigator.pop(context),child:const Text('العودة إلى الإعدادات'))),
+          if(trackingCode!=null)ApplicationTrackingCodeCard(code:trackingCode!),
+          const SizedBox(height:14),
+          FilledButton.icon(onPressed:openTracking,icon:const Icon(Icons.track_changes_rounded),label:const Text('متابعة حالة الطلب')),
+          OutlinedButton(onPressed:()=>Navigator.pop(context),child:const Text('العودة إلى الإعدادات')),
           support(),
-        ]))):Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
+        ]):Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
           Row(children:[
             Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(16)),
               child:Icon(Icons.handyman_outlined,color:accentColor(context),size:30)),
@@ -2431,6 +2775,11 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
             icon:sending?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2)):
               const Icon(Icons.send_rounded),
             label:Text(sending?'جارٍ إرسال الطلب…':'إرسال طلب الانضمام')),
+          if(trackingUnconfirmed&&trackingCode!=null)...[
+            const SizedBox(height:10),
+            OutlinedButton.icon(onPressed:busy?null:openTracking,icon:const Icon(Icons.track_changes_rounded),
+              label:const Text('التحقق من وصول الطلب')),
+          ],
           support(),
         ]))),
     ));
@@ -2522,6 +2871,8 @@ const privacySections=<PolicySection>[
     'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة وصور الأعمال إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
   PolicySection('طلب الانضمام كفني',
     'عند إرسال النموذج، تُحفظ بيانات العمل والأرقام والصور في قائمة خاصة بالإدارة. لا تُنشر للزبائن إلا بعد مراجعة الإدارة وقبول الطلب. تتم إزالة النسخ المؤقتة للصور من الطلب عند قبوله أو رفضه. تظل بيانات الطلب ونتيجة المراجعة محفوظة لدى الإدارة. قد تتواصل الإدارة للتحقق من ملكية الرقم قبل النشر.'),
+  PolicySection('متابعة طلب الانضمام',
+    'يُنشئ التطبيق رمز متابعة عشوائياً خاصاً بك قبل إرسال الطلب. تُحفظ أحدث عشرة رموز على جهازك، وتحتفظ قاعدة البيانات ببصمة SHA-256 للرمز بدلاً من الرمز الصريح. من يملك الرمز الكامل يستطيع الاستعلام عن حالة الطلب وتواريخ المراجعة وسبب الرفض إن وجد، دون عرض بيانات الاتصال أو الصور المرفقة. لا تشارك الرمز مع الآخرين. يمكنك إزالة الرمز المحلي دون إلغاء الطلب، أو استخدام نسخة منه على جهاز آخر.'),
   PolicySection('البلاغات والاتصال بالخادم',
     'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
   PolicySection('تشخيص الأخطاء التقنية',
