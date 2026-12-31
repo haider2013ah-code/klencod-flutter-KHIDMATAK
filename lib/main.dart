@@ -15,6 +15,18 @@ const paper = Color(0xFFF6F5F1);
 const night = Color(0xFF111514);
 const darkSurface = Color(0xFF202524);
 
+// Shared adaptive palette. Gold is the brand accent, not the background of
+// every surface; light mode uses warm ivory and dark mode uses charcoal.
+bool isNight(BuildContext context)=>Theme.of(context).brightness==Brightness.dark;
+Color accentColor(BuildContext context)=>isNight(context)?gold:mutedGold;
+Color accentWash(BuildContext context)=>isNight(context)
+    ?gold.withOpacity(.14):const Color(0xFFF3E9D2);
+Color controlSurface(BuildContext context)=>isNight(context)
+    ?const Color(0xD9181C1C):const Color(0xF5FFFFFF);
+Color controlInk(BuildContext context)=>isNight(context)
+    ?const Color(0xFFF5F4EF):ink;
+
+
 Color categoryTone(String id) => const <String, Color>{
   'ac': Color(0xFF356D98),
   'electric': Color(0xFF99701F),
@@ -196,7 +208,8 @@ class _KhidmatakState extends State<Khidmatak> {
     final surface=dark?darkSurface:Colors.white;
     final outline=dark?const Color(0xFF343A37):const Color(0xFFE8E5DB);
     final scheme=ColorScheme.fromSeed(seedColor:gold,brightness:b).copyWith(
-      primary:primary, surface:surface, onSurface:dark?const Color(0xFFF5F4EF):ink,
+      primary:primary, onPrimary:dark?ink:Colors.white,
+      surface:surface, onSurface:dark?const Color(0xFFF5F4EF):ink,
       outline: outline, outlineVariant:outline,
     );
     final base=ThemeData(useMaterial3:true,brightness:b,colorScheme:scheme);
@@ -210,7 +223,7 @@ class _KhidmatakState extends State<Khidmatak> {
         bodySmall:base.textTheme.bodySmall?.copyWith(fontSize:12,height:1.45),
       ),
       filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(
-        backgroundColor:dark?gold:ink, foregroundColor:dark?ink:Colors.white,
+        backgroundColor:dark?gold:mutedGold, foregroundColor:dark?ink:Colors.white,
         disabledBackgroundColor:dark?const Color(0xFF303633):const Color(0xFFECECE7),
         disabledForegroundColor:dark?const Color(0xFF9CA39F):const Color(0xFF777B76),
         padding:const EdgeInsets.symmetric(horizontal:14,vertical:12),
@@ -227,8 +240,13 @@ class _KhidmatakState extends State<Khidmatak> {
       appBarTheme:AppBarTheme(backgroundColor:background,foregroundColor:scheme.onSurface,
         surfaceTintColor:Colors.transparent,centerTitle:true,elevation:0,toolbarHeight:64,
         titleTextStyle:TextStyle(color:scheme.onSurface,fontSize:19,fontWeight:FontWeight.w800),
-        systemOverlayStyle:dark?SystemUiOverlayStyle.light.copyWith(statusBarColor:background):
-          SystemUiOverlayStyle.dark.copyWith(statusBarColor:background)),
+        systemOverlayStyle:SystemUiOverlayStyle(
+          statusBarColor:background,
+          statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
+          statusBarBrightness:dark?Brightness.dark:Brightness.light,
+          systemNavigationBarColor:background,
+          systemNavigationBarDividerColor:background,
+          systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark)),
       inputDecorationTheme:InputDecorationTheme(
         filled:true, fillColor:surface, isDense:true,
         border:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:outline)),
@@ -287,8 +305,9 @@ class Brand extends StatelessWidget {
   @override Widget build(BuildContext context){
     return Directionality(textDirection:TextDirection.ltr,child:Row(mainAxisSize:MainAxisSize.min,children:[
       Container(width:39,height:39,decoration:BoxDecoration(
-        color:ink,borderRadius:BorderRadius.circular(13),border:Border.all(color:gold.withOpacity(.4))),
-        child:const Icon(Icons.home_repair_service_rounded,color:gold,size:23)),
+        color:isNight(context)?ink:const Color(0xFFF4EBD6),
+        borderRadius:BorderRadius.circular(13),border:Border.all(color:accentColor(context).withOpacity(.38))),
+        child:Icon(Icons.home_repair_service_rounded,color:accentColor(context),size:23)),
       const SizedBox(width:9),
       Flexible(child:Text.rich(TextSpan(style:TextStyle(
         color:Theme.of(context).colorScheme.onSurface,fontSize:20,fontWeight:FontWeight.w900,letterSpacing:.4),
@@ -439,22 +458,22 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
           itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],isSlider:true,hasIndicators:many),
         ),
         if(many&&!reducedMotion)
-          Positioned(top:8,left:8,child:Material(color:Colors.black54,shape:const CircleBorder(),
+          Positioned(top:8,left:8,child:Material(color:controlSurface(context),shape:const CircleBorder(),
             child:IconButton(
               tooltip:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
               visualDensity:VisualDensity.compact,padding:const EdgeInsets.all(7),
               constraints:const BoxConstraints(minHeight:34,minWidth:34),
-              icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:Colors.white,size:20),
+              icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:controlInk(context),size:20),
               onPressed:(){setState(()=>userPaused=!userPaused);restart();},
             ))),
         if(many)
           Positioned(bottom:9,left:8,right:8,child:Center(child:Container(
             padding:const EdgeInsets.symmetric(horizontal:7,vertical:6),
-            decoration:BoxDecoration(color:Colors.black45,borderRadius:BorderRadius.circular(24)),
+            decoration:BoxDecoration(color:controlSurface(context),borderRadius:BorderRadius.circular(24)),
             child:Wrap(alignment:WrapAlignment.center,spacing:4,runSpacing:4,children:[
               for(var i=0;i<widget.ads.length;i++)
                 AnimatedContainer(duration:const Duration(milliseconds:180),width:i==current?13:5,height:5,
-                  decoration:BoxDecoration(color:i==current?gold:Colors.white54,borderRadius:BorderRadius.circular(8))),
+                  decoration:BoxDecoration(color:i==current?accentColor(context):controlInk(context).withOpacity(.38),borderRadius:BorderRadius.circular(8))),
             ]),
           ))),
       ]),
@@ -474,9 +493,11 @@ class AdTile extends StatelessWidget {
     }
   }
   Widget label(BuildContext context,{required bool withPhoto}){
-    final light=golden&&!withPhoto;
-    final color=light?ink:Colors.white;
-    final subColor=light?const Color(0xFF42391E):const Color(0xFFECE6D4);
+    // Text on real images retains a dark scrim in both themes.
+    final light=!withPhoto&&(golden||!isNight(context));
+    final color=light?ink:const Color(0xFFF5F4EF);
+    final subColor=light?(golden?const Color(0xFF59461E):subtleText(context)):
+        const Color(0xFFE4DED0);
     return LayoutBuilder(builder:(context,c){
       final small=!isSlider;
       return Align(alignment:isSlider?AlignmentDirectional.bottomStart:AlignmentDirectional.topStart,
@@ -485,8 +506,8 @@ class AdTile extends StatelessWidget {
           child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
             if(isSlider)
               Container(padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
-                decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(7)),
-                child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10,fontWeight:FontWeight.w600))),
+                decoration:BoxDecoration(color:light?mutedGold.withOpacity(.12):Colors.black38,borderRadius:BorderRadius.circular(7)),
+                child:Text('إعلان',style:TextStyle(color:light?mutedGold:Colors.white,fontSize:10,fontWeight:FontWeight.w600))),
             if(isSlider)const SizedBox(height:6),
             Text(ad.title,maxLines:2,overflow:TextOverflow.ellipsis,
               style:TextStyle(color:color,fontSize:small?15:19,fontWeight:FontWeight.w900,height:1.25)),
@@ -504,15 +525,23 @@ class AdTile extends StatelessWidget {
     final image=ad.image;
     final target=ad.target;
     final pictureOnly=ad.imageOnly&&image!=null;
-    final fillColor=golden?gold:ink;
+    final dark=isNight(context);
+    final fillColor=golden?(dark?gold:const Color(0xFFF4E3BB)):
+        (dark?ink:Colors.white);
+    final tones=golden
+        ?(dark?const [Color(0xFFE8CB8D),Color(0xFFD2AC60)]:
+          const [Color(0xFFFFF0D1),Color(0xFFE7CB8B)])
+        :(dark?const [Color(0xFF232D2B),Color(0xFF141918)]:
+          const [Color(0xFFFFFFFF),Color(0xFFF1ECE1)]);
     final background=Container(
-      decoration:BoxDecoration(gradient:LinearGradient(
-        begin:Alignment.topRight,end:Alignment.bottomLeft,
-        colors:golden?[const Color(0xFFE8CB8D),const Color(0xFFD2AC60)]:
-          [const Color(0xFF232D2B),const Color(0xFF141918)])),
+      decoration:BoxDecoration(
+        borderRadius:BorderRadius.circular(19),
+        border:Border.all(color:golden?accentColor(context).withOpacity(.26):borderColor(context)),
+        gradient:LinearGradient(begin:Alignment.topRight,end:Alignment.bottomLeft,colors:tones)),
       child:Align(alignment:isSlider?Alignment.topCenter:Alignment.bottomLeft,
         child:Padding(padding:const EdgeInsets.all(8),
-          child:Icon(Icons.campaign_outlined,size:isSlider?76:52,color:golden?ink.withOpacity(.18):gold.withOpacity(.22)))),
+          child:Icon(Icons.campaign_outlined,size:isSlider?76:52,
+            color:golden?mutedGold.withOpacity(.32):accentColor(context).withOpacity(dark ? .22 : .27)))),
     );
     return Semantics(label:'إعلان: ${ad.title}',button:target!=null,
       child:Material(color:fillColor,borderRadius:BorderRadius.circular(19),clipBehavior:Clip.antiAlias,
@@ -534,7 +563,7 @@ class AdTile extends StatelessWidget {
               child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10)))),
           if(!isSlider&&!pictureOnly)
             PositionedDirectional(bottom:7,end:9,child:Text('إعلان',style:TextStyle(
-              color:image==null&&golden?ink.withOpacity(.7):Colors.white70,fontSize:9,fontWeight:FontWeight.w600))),
+              color:image==null&&(golden||!dark)?(golden?const Color(0xFF59461E):mutedGold):Colors.white70,fontSize:9,fontWeight:FontWeight.w600))),
           if(target!=null)
             PositionedDirectional(bottom:hasIndicators?34:8,end:8,child:Container(width:25,height:25,
               decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(8)),
@@ -661,27 +690,34 @@ class _HomeState extends State<Home> {
       initialProvince:province,initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
       onFilters:(p,a){setState((){province=p;area=a;});saveFilters();})));
   }
-  Widget locationPanel()=>Material(
-    color:ink,borderRadius:BorderRadius.circular(20),clipBehavior:Clip.antiAlias,
-    child:InkWell(onTap:filterSheet,child:Container(
-      decoration:BoxDecoration(
-        gradient:const LinearGradient(colors:[Color(0xFF212725),Color(0xFF171B1B)]),
-        borderRadius:BorderRadius.circular(20),border:Border.all(color:gold.withOpacity(.24))),
-      padding:const EdgeInsets.symmetric(vertical:15,horizontal:16),
-      child:Row(children:[
-        Container(width:42,height:42,decoration:BoxDecoration(color:gold.withOpacity(.14),borderRadius:BorderRadius.circular(13)),
-          child:const Icon(Icons.location_on_outlined,color:gold,size:25)),
-        const SizedBox(width:12),
-        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          const Text('منطقة الخدمة',style:TextStyle(color:Color(0xFFC3C8C4),fontSize:12,fontWeight:FontWeight.w500)),
-          const SizedBox(height:3),
-          Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,
-            style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w700)),
-        ])),
-        const Icon(Icons.keyboard_arrow_down_rounded,color:gold,size:23),
-      ]),
-    )),
-  );
+  Widget locationPanel(){
+    final dark=isNight(context);
+    final primary=accentColor(context);
+    return Material(
+      color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(20),clipBehavior:Clip.antiAlias,
+      child:InkWell(onTap:filterSheet,child:Container(
+        decoration:BoxDecoration(
+          gradient:LinearGradient(colors:dark
+              ?const [Color(0xFF212725),Color(0xFF171B1B)]
+              :const [Color(0xFFFFFFFF),Color(0xFFFAF7EF)]),
+          borderRadius:BorderRadius.circular(20),border:Border.all(
+              color:dark?gold.withOpacity(.24):borderColor(context))),
+        padding:const EdgeInsets.symmetric(vertical:15,horizontal:16),
+        child:Row(children:[
+          Container(width:42,height:42,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(13)),
+            child:Icon(Icons.location_on_outlined,color:primary,size:25)),
+          const SizedBox(width:12),
+          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:12,fontWeight:FontWeight.w500)),
+            const SizedBox(height:3),
+            Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,
+              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:15,fontWeight:FontWeight.w700)),
+          ])),
+          Icon(Icons.keyboard_arrow_down_rounded,color:primary,size:23),
+        ]),
+      )),
+    );
+  }
   Widget categoriesGrid([List<ServiceCategory>? items])=>LayoutBuilder(builder:(context,box){
     final list=items??categories;
     final scale=MediaQuery.textScalerOf(context).scale(12);
@@ -775,7 +811,7 @@ class _HomeState extends State<Home> {
     ])),
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7'))),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.1'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
@@ -794,7 +830,7 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7.1',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );
@@ -808,8 +844,12 @@ class CircleNav extends StatelessWidget {
   static const labels=['الرئيسية','الخدمات','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context)=>Container(
     height:62,padding:const EdgeInsets.symmetric(horizontal:10),
-    decoration:BoxDecoration(color:const Color(0xFF252629),borderRadius:BorderRadius.circular(40),border:Border.all(color:gold.withOpacity(.10)),
-      boxShadow:[BoxShadow(color:Colors.black.withOpacity(.13),blurRadius:20,offset:const Offset(0,6))]),
+    decoration:BoxDecoration(
+      color:isNight(context)?const Color(0xFF252629):Colors.white,
+      borderRadius:BorderRadius.circular(40),
+      border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
+      boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
+        blurRadius:20,offset:const Offset(0,6))]),
     child:LayoutBuilder(builder:(context,c){
       final slot=c.maxWidth/4;
       final diameter=slot<52?slot-4:50.0;
@@ -819,7 +859,7 @@ class CircleNav extends StatelessWidget {
           child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
         Row(textDirection:TextDirection.rtl,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
           child:Tooltip(message:labels[i],child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-            child:SizedBox(height:60,child:Icon(icons[i],size:26,color:i==index?ink:const Color(0xFFD0D0D0))))))))),
+            child:SizedBox(height:60,child:Icon(icons[i],size:26,color:i==index?ink:subtleText(context))))))))),
       ]);
     }),
   );
@@ -1027,16 +1067,19 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
       body:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
         if(t.demo)const DemoNotice(),
         Container(padding:const EdgeInsets.symmetric(horizontal:16,vertical:22),
-          decoration:BoxDecoration(color:ink,borderRadius:BorderRadius.circular(22),border:Border.all(color:gold.withOpacity(.25))),
+          decoration:BoxDecoration(
+            color:isNight(context)?ink:Theme.of(context).cardColor,
+            borderRadius:BorderRadius.circular(22),
+            border:Border.all(color:isNight(context)?gold.withOpacity(.25):borderColor(context))),
           child:Column(children:[
-            Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(border:Border.all(color:gold.withOpacity(.75)),
+            Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(border:Border.all(color:accentColor(context).withOpacity(.50)),
               borderRadius:BorderRadius.circular(26)),child:Avatar(tech:t,size:77)),
-            const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w800)),
-            const SizedBox(height:5),Text(widget.category,textAlign:TextAlign.center,style:const TextStyle(color:gold,fontSize:14,fontWeight:FontWeight.w600)),
+            const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:22,fontWeight:FontWeight.w800)),
+            const SizedBox(height:5),Text(widget.category,textAlign:TextAlign.center,style:TextStyle(color:accentColor(context),fontSize:14,fontWeight:FontWeight.w600)),
             const SizedBox(height:12),Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:5),
-              decoration:BoxDecoration(color:Colors.white.withOpacity(.08),borderRadius:BorderRadius.circular(20)),
-              child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.location_on_outlined,color:gold,size:16),const SizedBox(width:5),
-                Flexible(child:Text('${t.province} • ${t.area}',style:const TextStyle(color:Colors.white70,fontSize:12)))])),
+              decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(20)),
+              child:Row(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.location_on_outlined,color:accentColor(context),size:16),const SizedBox(width:5),
+                Flexible(child:Text('${t.province} • ${t.area}',style:TextStyle(color:subtleText(context),fontSize:12)))])),
           ]),
         ),
         const SizedBox(height:12),
