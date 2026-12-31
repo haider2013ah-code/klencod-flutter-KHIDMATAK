@@ -56,9 +56,9 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
-// Increase both values when publishing the next build (7.8 => 708).
-const appVersion = '7.7';
-const appReleaseBuild = 707;
+// Increase both values when publishing the next build (7.9 => 709).
+const appVersion = '7.8';
+const appReleaseBuild = 708;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -118,11 +118,11 @@ class BannerAd {
 class Technician {
   final String id, categoryId, name, province, area, description, details;
   final String? phone, whatsapp, photo;
-  final bool demo;
+  final bool demo,featured;
   const Technician({
     required this.id, required this.categoryId, required this.name,
     required this.province, required this.area, required this.description,
-    required this.details, this.phone, this.whatsapp, this.photo, this.demo = false,
+    required this.details, this.phone, this.whatsapp, this.photo, this.demo = false, this.featured = false,
   });
   factory Technician.fromJson(Map<String, dynamic> j) => Technician(
     id: j['id'].toString(), categoryId: j['category_id'].toString(),
@@ -130,6 +130,7 @@ class Technician {
     area: j['area'] as String, description: j['description'] as String? ?? '',
     details: j['details'] as String? ?? '', phone: j['phone'] as String?,
     whatsapp: j['whatsapp'] as String?, photo: j['photo_url'] as String?,
+    featured: j['featured']==true,
   );
 }
 
@@ -187,6 +188,22 @@ class Directory {
     final data = jsonDecode(r.body);
     if (data is! List) throw Exception('$table: unexpected server response');
     return data.map((e) => Map<String,dynamic>.from(e as Map)).toList();
+  }
+  static Future<List<Map<String,dynamic>>> technicianRows() async {
+    const fields='id,category_id,name,province,area,description,details,phone,whatsapp,photo_url';
+    try {
+      return await getRows('technicians',{
+        'select':'$fields,featured','active':'eq.true','order':'featured.desc,name.asc',
+      });
+    } catch (e) {
+      // A server not yet upgraded can still display the normal directory.
+      final message=e.toString();
+      if(!message.contains('featured')||
+          !(message.contains('42703')||message.contains('PGRST204')))rethrow;
+      return getRows('technicians',{
+        'select':fields,'active':'eq.true','order':'name.asc',
+      });
+    }
   }
   static Future<void> report(String id, String reason) async {
     final r = await http.post(endpoint('reports'), headers: {...headers, 'Prefer':'return=minimal'},
@@ -811,10 +828,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       else {
         final results=await Future.wait([
           Directory.getRows('categories',{'select':'id,name,icon,description','active':'eq.true','order':'sort_order.asc'}),
-          Directory.getRows('technicians',{'select':'id,category_id,name,province,area,description,details,phone,whatsapp,photo_url','active':'eq.true','order':'name.asc'}),
+          Directory.technicianRows(),
         ]);
         c=results[0].map(ServiceCategory.fromJson).toList();
-        t=results[1].map(Technician.fromJson).toList();
+        final fetched=results[1].map(Technician.fromJson).toList();
+        // Stable partition: featured technicians first; retain the database's
+        // name ordering in each group. Region and search filters still apply.
+        t=[...fetched.where((x)=>x.featured),...fetched.where((x)=>!x.featured)];
       }
       if(!mounted)return;
       setState((){
@@ -1563,6 +1583,20 @@ class Avatar extends StatelessWidget {
       Image.network(photo,width:size,height:size,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
   }
 }
+// A promotional placement only, never a quality or identity verification mark.
+class FeaturedTechnicianBadge extends StatelessWidget {
+  const FeaturedTechnicianBadge({super.key});
+  @override Widget build(BuildContext context)=>Container(
+    padding:const EdgeInsets.symmetric(horizontal:8,vertical:4),
+    decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(9)),
+    child:Row(mainAxisSize:MainAxisSize.min,children:[
+      Icon(Icons.star_rounded,size:15,color:accentColor(context)),
+      const SizedBox(width:4),
+      Flexible(child:Text('ظهور مميز',style:TextStyle(
+        color:accentColor(context),fontSize:12,fontWeight:FontWeight.w700))),
+    ]),
+  );
+}
 class TechnicianCard extends StatelessWidget {
   final Technician tech;
   final String category;
@@ -1575,12 +1609,15 @@ class TechnicianCard extends StatelessWidget {
     final hasWhatsapp=tech.whatsapp?.isNotEmpty==true;
     return Container(
       margin:const EdgeInsets.only(bottom:12),
-      padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:19),
+      padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:19).copyWith(
+        border:Border.all(color:tech.featured?accentColor(context).withOpacity(.65):borderColor(context),
+          width:tech.featured?1.3:1)),
       child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
           PressableAvatar(tech:tech,onTap:onDetail),const SizedBox(width:12),
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text(tech.name,style:theme.textTheme.titleMedium,maxLines:2,overflow:TextOverflow.ellipsis),
+            if(tech.featured)...[const SizedBox(height:4),const FeaturedTechnicianBadge()],
             const SizedBox(height:2),
             Text(category,style:TextStyle(color:theme.colorScheme.primary,fontSize:12,fontWeight:FontWeight.w600)),
             const SizedBox(height:6),
@@ -1681,6 +1718,11 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
               borderRadius:BorderRadius.circular(26)),child:Avatar(tech:t,size:77)),
             const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:22,fontWeight:FontWeight.w800)),
             const SizedBox(height:5),Text(widget.category,textAlign:TextAlign.center,style:TextStyle(color:accentColor(context),fontSize:14,fontWeight:FontWeight.w600)),
+            if(t.featured)...[
+              const SizedBox(height:12),const FeaturedTechnicianBadge(),
+              const SizedBox(height:6),Text('تمييز في ترتيب العرض، لا يعني توثيق الفني أو ضمان جودة عمله.',
+                textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+            ],
             const SizedBox(height:12),Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:5),
               decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(20)),
               child:Row(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.location_on_outlined,color:accentColor(context),size:16),const SizedBox(width:5),
