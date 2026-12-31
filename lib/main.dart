@@ -68,8 +68,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.6';
-const appReleaseBuild = 806;
+const appVersion = '8.7';
+const appReleaseBuild = 807;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -2488,6 +2488,102 @@ class _PortfolioViewerState extends State<PortfolioViewer>{
   );
 }
 
+// Compact, adaptive detail header. The customer's direct contact actions remain
+// in the persistent bottom bar; only the visual arrangement is changed.
+class CompactTechnicianProfile extends StatelessWidget {
+  final Technician tech;
+  final String category;
+  const CompactTechnicianProfile({super.key,required this.tech,required this.category});
+  Widget _meta(BuildContext context,IconData icon,String value)=>Row(
+    crossAxisAlignment:CrossAxisAlignment.center,children:[
+      Icon(icon,color:accentColor(context),size:17),const SizedBox(width:5),
+      Expanded(child:Text(value,style:Theme.of(context).textTheme.bodySmall?.copyWith(
+        color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w600))),
+    ],
+  );
+  @override Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    final location=[tech.province,tech.area].where((s)=>s.trim().isNotEmpty).join(' · ');
+    return Container(
+      padding:const EdgeInsets.all(14),
+      decoration:panelDecoration(context,radius:20),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+          ClipOval(child:Avatar(tech:tech,size:58)),
+          const SizedBox(width:12),
+          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(tech.name,style:theme.textTheme.titleLarge?.copyWith(
+              fontSize:20,fontWeight:FontWeight.w600,height:1.35)),
+            if(tech.featured)...[
+              const SizedBox(height:5),const FeaturedTechnicianBadge(),
+            ],
+          ])),
+        ]),
+        const SizedBox(height:11),
+        Divider(height:1,color:borderColor(context)),
+        const SizedBox(height:11),
+        LayoutBuilder(builder:(context,constraints){
+          final service=_meta(context,Icons.handyman_rounded,category);
+          if(location.isEmpty)return service;
+          final area=_meta(context,Icons.location_on_outlined,location);
+          // Keep the specialization and location side by side on regular
+          // screens, but reflow naturally on narrow or large-text screens.
+          if(constraints.maxWidth<250||MediaQuery.textScalerOf(context).scale(13)>18){
+            return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              service,const SizedBox(height:7),area,
+            ]);
+          }
+          return Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+            Expanded(child:service),
+            Container(width:1,height:23,margin:const EdgeInsets.symmetric(horizontal:9),
+              color:borderColor(context)),
+            Expanded(child:area),
+          ]);
+        }),
+        if(tech.featured)...[
+          const SizedBox(height:9),
+          Text('الظهور المميز لا يعني توثيق الفني أو ضمان جودة عمله.',
+            textAlign:TextAlign.center,style:theme.textTheme.bodySmall?.copyWith(
+              color:subtleText(context),fontSize:11.5,height:1.45)),
+        ],
+      ]),
+    );
+  }
+}
+
+// Display the two real administrator-provided fields in a single panel.
+// Hide empty sections (including whitespace-only values), never inject examples.
+class TechnicianWorkPanel extends StatelessWidget {
+  final String description,details;
+  const TechnicianWorkPanel({super.key,required this.description,required this.details});
+  Widget _section(BuildContext context,String title,String body,IconData icon)=>Column(
+    crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      Row(children:[
+        Icon(icon,color:accentColor(context),size:20),const SizedBox(width:8),
+        Expanded(child:Text(title,style:Theme.of(context).textTheme.titleMedium?.copyWith(
+          fontWeight:FontWeight.w700))),
+      ]),
+      const SizedBox(height:6),
+      Text(body,style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+    ],
+  );
+  @override Widget build(BuildContext context){
+    final about=description.trim(),work=details.trim();
+    if(about.isEmpty&&work.isEmpty)return const SizedBox.shrink();
+    return Container(
+      padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:20),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        if(about.isNotEmpty)_section(context,'نبذة عن العمل',about,Icons.info_outline_rounded),
+        if(about.isNotEmpty&&work.isNotEmpty)...[
+          const SizedBox(height:12),Divider(height:1,color:borderColor(context)),
+          const SizedBox(height:12),
+        ],
+        if(work.isNotEmpty)_section(context,'تفاصيل العمل',work,Icons.assignment_outlined),
+      ]),
+    );
+  }
+}
+
 class TechnicianDetail extends StatefulWidget {
   final Technician tech;
   final ValueNotifier<DirectorySnapshot?> directory;
@@ -2535,32 +2631,12 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
       body:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
         if(t.demo)const DemoNotice(),
         CachedDirectoryNotice(snapshot:snapshot),
-        Container(padding:const EdgeInsets.symmetric(horizontal:16,vertical:22),
-          decoration:BoxDecoration(
-            color:isNight(context)?ink:Theme.of(context).cardColor,
-            borderRadius:BorderRadius.circular(22),
-            border:Border.all(color:isNight(context)?gold.withOpacity(.25):borderColor(context))),
-          child:Column(children:[
-            Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(border:Border.all(color:accentColor(context).withOpacity(.50)),
-              borderRadius:BorderRadius.circular(26)),child:Avatar(tech:t,size:77)),
-            const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:22,fontWeight:FontWeight.w800)),
-            const SizedBox(height:5),Text(category,textAlign:TextAlign.center,style:TextStyle(color:accentColor(context),fontSize:14,fontWeight:FontWeight.w600)),
-            if(t.featured)...[
-              const SizedBox(height:12),const FeaturedTechnicianBadge(),
-              const SizedBox(height:6),Text('تمييز في ترتيب العرض، لا يعني توثيق الفني أو ضمان جودة عمله.',
-                textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
-            ],
-            const SizedBox(height:12),Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:5),
-              decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(20)),
-              child:Row(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.location_on_outlined,color:accentColor(context),size:16),const SizedBox(width:5),
-                Flexible(child:Text('${t.province} • ${t.area}',style:TextStyle(color:subtleText(context),fontSize:12)))])),
-          ]),
-        ),
+        CompactTechnicianProfile(tech:t,category:category),
         const SizedBox(height:12),
-        TextPanel(title:'نبذة عن العمل',text:t.description.isEmpty?'لا توجد نبذة.':t.description,icon:Icons.info_outline_rounded),
-        const SizedBox(height:12),
-        TextPanel(title:'تفاصيل العمل',text:t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details,icon:Icons.assignment_outlined),
-        const SizedBox(height:12),
+        if(t.description.trim().isNotEmpty||t.details.trim().isNotEmpty)...[
+          TechnicianWorkPanel(description:t.description,details:t.details),
+          const SizedBox(height:12),
+        ],
         if(t.portfolio.isNotEmpty)...[PortfolioGallery(images:t.portfolio),const SizedBox(height:12)],
         const SizedBox(height:6),
         TextButton.icon(onPressed:t.demo||!Directory.configured?null:report,
