@@ -12,10 +12,10 @@ const ink = Color(0xFF202124);
 const mutedGold = Color(0xFF927238);
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
-// Set these two default values only when your Supabase project is ready.
-// Use the public anon key only. Never put a secret/service_role key here.
-const apiUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: '');
-const apiKey = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: '');
+// Public project settings for KHIDMATAK. RLS protects published records.
+// Never put a secret or service_role key here.
+const apiUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: 'https://frzzqbvxcqwufdyrmnln.supabase.co');
+const apiKey = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: 'sb_publishable_elYwmSuH6FSGjjirlBEC2A_f6mcelmv');
 
 const iconMap = <String, IconData>{
   'ac': Icons.ac_unit_rounded,
@@ -88,7 +88,7 @@ class Directory {
     Uri.parse('${apiUrl.replaceFirst(RegExp(r'/$'), '')}/rest/v1/$table').replace(queryParameters: query);
   static Future<List<Map<String,dynamic>>> getRows(String table, Map<String,String> query) async {
     final r = await http.get(endpoint(table, query), headers: headers).timeout(const Duration(seconds: 15));
-    if (r.statusCode != 200) throw Exception('تعذر جلب البيانات');
+    if (r.statusCode != 200) throw Exception('تعذر جلب البيانات ($table: ${r.statusCode})');
     return (jsonDecode(r.body) as List).map((e) => Map<String,dynamic>.from(e as Map)).toList();
   }
   static Future<void> report(String id, String reason) async {
@@ -242,7 +242,7 @@ class _HomeState extends State<Home> {
         if(!provinces.contains(province))province=allCities;
         if(!areas.contains(area))area=allAreas;
       });
-    }catch(_){if(mounted)setState((){loading=false;error='تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً.';});}
+    }catch(e){debugPrint('KHIDMATAK: directory request failed: ${e.runtimeType}');if(mounted)setState((){loading=false;error='تعذر الاتصال بالخادم. تحقق من الإنترنت وحاول مجدداً.';});}
   }
   List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
   List<String> get areas=>[allAreas,...(technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
@@ -335,7 +335,7 @@ class _HomeState extends State<Home> {
     for(final m in ThemeMode.values)RadioListTile<ThemeMode>(value:m,groupValue:widget.mode,onChanged:(x){if(x!=null)widget.onMode(x);},
       title:Text({ThemeMode.system:'حسب إعدادات الهاتف',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!)),
     const Divider(),ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),subtitle:Text('$province / $area'),onTap:filterSheet),
-    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة الثانية')),
+    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة الثالثة')),
     ListTile(leading:const Icon(Icons.refresh),title:const Text('تحديث البيانات'),onTap:load),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
