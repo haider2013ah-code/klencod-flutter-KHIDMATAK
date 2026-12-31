@@ -40,6 +40,14 @@ Color categoryTone(String id) => const <String, Color>{
   'pests': Color(0xFF907143),
   'washer': Color(0xFF716499),
   'more': Color(0xFF69736F),
+  'cameras': Color(0xFF426F93),
+  'networks': Color(0xFF3E7F93),
+  'solar': Color(0xFFA37B2D),
+  'construction': Color(0xFFA06C46),
+  'metalwork': Color(0xFF657881),
+  'moving': Color(0xFF6C68A0),
+  'gardening': Color(0xFF3E8556),
+  'locksmith': Color(0xFF886A4E),
 }[id] ?? mutedGold;
 
 Color serviceColor(BuildContext context,String id){
@@ -60,8 +68,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.2';
-const appReleaseBuild = 802;
+const appVersion = '8.3';
+const appReleaseBuild = 803;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -87,6 +95,14 @@ const iconMap = <String, IconData>{
   'pests': Icons.pest_control_rounded,
   'washer': Icons.local_laundry_service_rounded,
   'more': Icons.grid_view_rounded,
+  'cameras': Icons.videocam_rounded,
+  'networks': Icons.router_rounded,
+  'solar': Icons.solar_power_rounded,
+  'construction': Icons.construction_rounded,
+  'metalwork': Icons.handyman_rounded,
+  'moving': Icons.local_shipping_rounded,
+  'gardening': Icons.yard_rounded,
+  'locksmith': Icons.key_rounded,
 };
 
 class ServiceCategory {
@@ -184,9 +200,18 @@ const demoCategories = [
   ServiceCategory('pests', 'مكافحة الحشرات', 'pests', 'خدمات مكافحة الحشرات المنزلية'),
   ServiceCategory('washer', 'إصلاح الغسالات', 'washer', 'صيانة وإصلاح غسالات الملابس'),
   ServiceCategory('more', 'خدمات أخرى', 'more', 'خدمات منزلية متنوعة'),
+  ServiceCategory('cameras', 'كاميرات المراقبة', 'cameras', 'تركيب وصيانة كاميرات المراقبة وأنظمة التسجيل'),
+  ServiceCategory('networks', 'الإنترنت والشبكات', 'networks', 'تمديد وصيانة شبكات الإنترنت والواي فاي وأجهزة الراوتر'),
+  ServiceCategory('solar', 'الطاقة الشمسية', 'solar', 'تركيب وصيانة منظومات الطاقة الشمسية والبطاريات والمحولات'),
+  ServiceCategory('construction', 'البناء والترميم', 'construction', 'أعمال البناء والترميم والصيانة العامة للمباني'),
+  ServiceCategory('metalwork', 'الحدادة والألمنيوم', 'metalwork', 'تصنيع وتركيب وصيانة الأبواب والشبابيك والحديد والألمنيوم'),
+  ServiceCategory('moving', 'نقل الأثاث', 'moving', 'نقل وتحميل وترتيب الأثاث والممتلكات المنزلية'),
+  ServiceCategory('gardening', 'تنسيق الحدائق', 'gardening', 'تنسيق وصيانة الحدائق والعناية بالنباتات والمساحات الخضراء'),
+  ServiceCategory('locksmith', 'الأقفال والمفاتيح', 'locksmith', 'تركيب وإصلاح الأقفال وتبديل ونسخ المفاتيح'),
 ];
 final demoTechnicians = [
-  for (final c in demoCategories)
+  // Keep the original demo sample only. New categories have no invented technicians.
+  for (final c in demoCategories.take(9))
     for (var i = 0; i < 3; i++)
       Technician(
         id: 'demo-${c.id}-$i', categoryId: c.id, name: 'فني تجريبي ${i+1}',
@@ -2114,7 +2139,7 @@ class _CategoryPageState extends State<CategoryPage>{
         child:Text('${results.length} فني',style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.w700,fontSize:12)))),
 
       const SizedBox(height:10),
-      if(results.isEmpty)const EmptyState(text:'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
+      if(results.isEmpty)EmptyState(text:all.isEmpty?'لا يوجد فنيون منشورون في هذا القسم حالياً.':'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
       ...results.map((t)=>TechnicianCard(tech:t,category:category.name,saved:widget.favorites.contains(t.id),
         onFavorite:(){widget.onFavorite(t.id);setState((){});},
         onDetail:() async {
