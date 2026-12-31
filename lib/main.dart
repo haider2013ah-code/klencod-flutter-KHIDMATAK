@@ -804,22 +804,22 @@ class CircleNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onSelect;
   const CircleNav({super.key,required this.index,required this.onSelect});
-  static const icons=[Icons.home_rounded,Icons.grid_view_rounded,Icons.favorite_border_rounded,Icons.settings_outlined];
+  static const icons=[Icons.home_outlined,Icons.grid_view_outlined,Icons.favorite_border_rounded,Icons.settings_outlined];
   static const labels=['الرئيسية','الخدمات','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context)=>Container(
     height:62,padding:const EdgeInsets.symmetric(horizontal:10),
-    decoration:BoxDecoration(color:ink,borderRadius:BorderRadius.circular(40),border:Border.all(color:gold.withOpacity(.10)),
+    decoration:BoxDecoration(color:const Color(0xFF252629),borderRadius:BorderRadius.circular(40),border:Border.all(color:gold.withOpacity(.10)),
       boxShadow:[BoxShadow(color:Colors.black.withOpacity(.13),blurRadius:20,offset:const Offset(0,6))]),
     child:LayoutBuilder(builder:(context,c){
       final slot=c.maxWidth/4;
       final diameter=slot<52?slot-4:50.0;
       return Stack(alignment:Alignment.center,children:[
         AnimatedPositioned(duration:const Duration(milliseconds:300),curve:Curves.easeInOutCubic,
-          left:slot*index+(slot-diameter)/2,top:(60-diameter)/2,width:diameter,height:diameter,
+          right:slot*index+(slot-diameter)/2,top:(60-diameter)/2,width:diameter,height:diameter,
           child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
-        Row(textDirection:TextDirection.ltr,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
+        Row(textDirection:TextDirection.rtl,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
           child:Tooltip(message:labels[i],child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-            child:SizedBox(height:60,child:Icon(icons[i],size:24,color:i==index?ink:Colors.white70)))))))),
+            child:SizedBox(height:60,child:Icon(icons[i],size:26,color:i==index?ink:const Color(0xFFD0D0D0))))))))),
       ]);
     }),
   );
