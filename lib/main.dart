@@ -56,9 +56,9 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
-// Increase both values when publishing the next build (7.9 => 709).
-const appVersion = '7.8';
-const appReleaseBuild = 708;
+// Increase both values when publishing the next build (8.0 => 800).
+const appVersion = '7.9';
+const appReleaseBuild = 709;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -114,6 +114,29 @@ class BannerAd {
     final u=Uri.tryParse(imageUrl??'');
     return u!=null&&u.scheme=='https'&&u.host.isNotEmpty?u:null;
   }
+}
+// Customer-facing announcements. These are fetched while the app is open;
+// no FCM token, customer login, or personal account data is required.
+class AppNotice {
+  final String id,title,message,kind;
+  final DateTime? createdAt;
+  const AppNotice({required this.id,required this.title,required this.message,
+    required this.kind,this.createdAt});
+  factory AppNotice.fromJson(Map<String,dynamic> j)=>AppNotice(
+    id:j['id'].toString(),title:j['title'] as String,message:j['message'] as String,
+    kind:j['kind'] as String? ?? 'announcement',
+    createdAt:DateTime.tryParse(j['created_at']?.toString()??'')?.toLocal(),
+  );
+  String get label=>kind=='alert'?'تنبيه':kind=='offer'?'عرض':'إعلان';
+  IconData get icon=>kind=='alert'?Icons.info_outline_rounded:
+    kind=='offer'?Icons.local_offer_outlined:Icons.campaign_outlined;
+}
+class NoticeInbox {
+  final List<AppNotice> items;
+  final Set<String> readIds;
+  final bool loading,failed;
+  const NoticeInbox({this.items=const [],this.readIds=const <String>{},this.loading=false,this.failed=false});
+  int get unread=>items.where((n)=>!readIds.contains(n.id)).length;
 }
 class Technician {
   final String id, categoryId, name, province, area, description, details;
@@ -770,6 +793,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   AppUpdateInfo? _availableUpdate;
   int? _dismissedUpdateBuild;
   bool _checkingUpdate=false;
+  final ValueNotifier<NoticeInbox> _noticeInbox=ValueNotifier(const NoticeInbox());
+  bool _loadingNotices=false;
   bool _maintenanceMode=false;
   bool _serviceStatusKnown=false;
   bool _foreground=true;
@@ -781,6 +806,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override void initState(){
     super.initState();
     favorites=(widget.prefs.getStringList('favorites')??[]).toSet();
+    _noticeInbox.value=NoticeInbox(readIds:(widget.prefs.getStringList('notice_read_ids')??[]).toSet());
     province=widget.prefs.getString('province')??allCities;
     area=widget.prefs.getString('area')??allAreas;
     WidgetsBinding.instance.addObserver(this);
@@ -788,15 +814,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
     load();
     _statusTimer=Timer.periodic(const Duration(seconds:60),(_){
-      if(_foreground&&mounted)unawaited(checkForUpdate());
+      if(_foreground&&mounted){unawaited(checkForUpdate());unawaited(loadNotices());}
     });
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     _foreground=state==AppLifecycleState.resumed;
-    if(_foreground&&mounted)unawaited(checkForUpdate());
+    if(_foreground&&mounted){unawaited(checkForUpdate());unawaited(loadNotices());}
   }
   @override void dispose(){
     _statusTimer?.cancel();
+    _noticeInbox.dispose();
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     super.dispose();
@@ -818,9 +845,46 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       debugPrint('KHIDMATAK: ads unavailable');
     }
   }
+  Future<void> loadNotices() async {
+    if(!mounted||demo||_loadingNotices)return;
+    _loadingNotices=true;
+    final before=_noticeInbox.value;
+    _noticeInbox.value=NoticeInbox(items:before.items,readIds:before.readIds,loading:true);
+    try{
+      final rows=await Directory.getRows('khidmatak_notices',{
+        'select':'id,title,message,kind,created_at','active':'eq.true',
+        'order':'created_at.desc,id.desc','limit':'100',
+      }).timeout(const Duration(seconds:8));
+      if(!mounted)return;
+      _noticeInbox.value=NoticeInbox(items:rows.map(AppNotice.fromJson).toList(),
+        readIds:_noticeInbox.value.readIds);
+    }catch(_){
+      // Optional module: a missing migration or network failure never breaks
+      // the directory. Keep the last successfully loaded messages.
+      if(mounted)_noticeInbox.value=NoticeInbox(items:_noticeInbox.value.items,
+        readIds:_noticeInbox.value.readIds,failed:true);
+    }finally{_loadingNotices=false;}
+  }
+  void markNoticesRead(Iterable<String> ids){
+    if(!mounted)return;
+    final old=_noticeInbox.value;
+    final readIds=<String>{...ids,...old.readIds}.take(1000).toSet();
+    _noticeInbox.value=NoticeInbox(items:old.items,readIds:readIds,loading:old.loading,failed:old.failed);
+    unawaited(saveNoticeReads(readIds));
+  }
+  Future<void> saveNoticeReads(Set<String> ids) async {
+    try{await widget.prefs.setStringList('notice_read_ids',ids.toList());}catch(_){}
+  }
+  void openNotices(){
+    unawaited(loadNotices());
+    Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NoticeCenter(
+      inbox:_noticeInbox,onRefresh:loadNotices,onRead:markNoticesRead,
+    )));
+  }
   Future<void> load() async {
     setState((){loading=true;error=null;});
     unawaited(loadAds());
+    unawaited(loadNotices());
     unawaited(checkForUpdate());
     try{
       List<ServiceCategory> c;List<Technician> t;
@@ -1120,6 +1184,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
+      ValueListenableBuilder<NoticeInbox>(valueListenable:_noticeInbox,builder:(context,state,_)=>
+        IconButton(tooltip:state.unread>0?'الإشعارات: ${state.unread} جديدة':'الإشعارات',
+          onPressed:openNotices,icon:Stack(clipBehavior:Clip.none,children:[
+            const Icon(Icons.notifications_none_rounded,size:25),
+            if(state.unread>0)PositionedDirectional(end:-8,top:-6,child:Container(
+              constraints:const BoxConstraints(minWidth:17,minHeight:17),
+              padding:const EdgeInsets.symmetric(horizontal:3,vertical:1),
+              decoration:BoxDecoration(color:accentColor(context),borderRadius:BorderRadius.circular(9)),
+              child:Text(state.unread>99?'99+':'${state.unread}',textAlign:TextAlign.center,
+                style:TextStyle(color:Theme.of(context).colorScheme.onPrimary,fontSize:10,fontWeight:FontWeight.w800)),
+            )),
+          ]))),
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
         tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded))),
     ]),
@@ -1144,6 +1220,81 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
+  );
+}
+
+class NoticeCenter extends StatelessWidget {
+  final ValueNotifier<NoticeInbox> inbox;
+  final Future<void> Function() onRefresh;
+  final ValueChanged<Iterable<String>> onRead;
+  const NoticeCenter({super.key,required this.inbox,required this.onRefresh,required this.onRead});
+  void openNotice(BuildContext context,AppNotice notice){
+    onRead([notice.id]);
+    showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
+      title:Text(notice.title),
+      content:SingleChildScrollView(child:Text(notice.message,style:Theme.of(ctx).textTheme.bodyMedium?.copyWith(height:1.75))),
+      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
+    ));
+  }
+  @override Widget build(BuildContext context)=>ValueListenableBuilder<NoticeInbox>(
+    valueListenable:inbox,builder:(context,state,_)=>Scaffold(
+      appBar:AppBar(title:const Text('الإشعارات'),actions:[
+        IconButton(tooltip:'تحديث الإشعارات',onPressed:state.loading?null:onRefresh,icon:const Icon(Icons.refresh_rounded)),
+      ]),
+      body:RefreshIndicator(onRefresh:onRefresh,child:ListView(
+        physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+          Row(children:[
+            Expanded(child:Text(state.unread==0?'آخر الإشعارات':'${state.unread} إشعار جديد',
+              style:Theme.of(context).textTheme.titleMedium)),
+            if(state.unread>0)TextButton(onPressed:()=>onRead(state.items.map((n)=>n.id)),
+              child:const Text('قراءة الكل')),
+          ]),
+          if(state.loading)const Padding(padding:EdgeInsets.only(bottom:12),child:LinearProgressIndicator()),
+          if(state.failed)...[
+            Container(padding:const EdgeInsets.all(12),decoration:panelDecoration(context),child:Row(children:[
+              Icon(Icons.cloud_off_outlined,color:subtleText(context)),const SizedBox(width:8),
+              Expanded(child:Text(state.items.isEmpty?'تعذر تحميل الإشعارات. اسحب للتحديث.':'تعذر التحديث. يتم عرض آخر الرسائل المحمّلة.',
+                style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
+            ])),const SizedBox(height:12),
+          ],
+          if(!state.loading&&!state.failed&&state.items.isEmpty)const EmptyState(text:'لا توجد إشعارات حالياً.'),
+          for(final item in state.items)...[
+            NoticeCard(notice:item,isNew:!state.readIds.contains(item.id),onTap:()=>openNotice(context,item)),
+            const SizedBox(height:10),
+          ],
+        ],
+      )),
+    ),
+  );
+}
+class NoticeCard extends StatelessWidget {
+  final AppNotice notice;
+  final bool isNew;
+  final VoidCallback onTap;
+  const NoticeCard({super.key,required this.notice,required this.isNew,required this.onTap});
+  @override Widget build(BuildContext context)=>Material(
+    color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(18),
+    clipBehavior:Clip.antiAlias,child:InkWell(onTap:onTap,child:Container(
+      padding:const EdgeInsets.all(14),decoration:BoxDecoration(
+        border:Border.all(color:isNew?accentColor(context).withOpacity(.65):borderColor(context)),
+        borderRadius:BorderRadius.circular(18)),
+      child:Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Container(width:49,height:49,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(14)),
+          child:Icon(notice.icon,color:accentColor(context),size:24)),
+        const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Wrap(spacing:8,runSpacing:4,children:[
+            Text(notice.label,style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w700)),
+            if(isNew)Text('جديد',style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w700)),
+            if(notice.createdAt!=null)Text(MaterialLocalizations.of(context).formatCompactDate(notice.createdAt!),
+              style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ]),const SizedBox(height:5),
+          Text(notice.title,style:Theme.of(context).textTheme.titleMedium),const SizedBox(height:6),
+          Text(notice.message,maxLines:3,overflow:TextOverflow.ellipsis,
+            style:Theme.of(context).textTheme.bodyMedium?.copyWith(height:1.5,color:subtleText(context))),
+        ])),
+        const SizedBox(width:5),Icon(Icons.chevron_left_rounded,size:19,color:subtleText(context)),
+      ]),
+    )),
   );
 }
 
@@ -1318,7 +1469,7 @@ const privacySections=<PolicySection>[
   PolicySection('حول خدماتك',
     'KHIDMATAK دليل للخدمات المنزلية تديره إدارة خدماتك. يتيح تصفح الأقسام واختيار الفنيين والتواصل معهم مباشرة. لا يتطلب تصفح الدليل إنشاء حساب للزبون.'),
   PolicySection('بيانات الزبائن وتفضيلات الجهاز',
-    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
   PolicySection('بيانات الفنيين المنشورة',
     'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
   PolicySection('البلاغات والاتصال بالخادم',
