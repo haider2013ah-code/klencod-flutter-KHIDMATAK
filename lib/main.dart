@@ -68,8 +68,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.4';
-const appReleaseBuild = 804;
+const appVersion = '8.5';
+const appReleaseBuild = 805;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -1546,8 +1546,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ..sort((a,b){final rank=a.rank.compareTo(b.rank);return rank!=0?rank:a.id.compareTo(b.id);});
     return selected.take(5).toList();
   }
-  List<Technician> get homeFeatured=>technicians.where((t)=>t.featured&&inRegion(t)&&
-    categories.any((c)=>c.id==t.categoryId)).take(3).toList();
   Widget categoriesGrid(List<ServiceCategory> list,{bool showAll=false})=>LayoutBuilder(builder:(context,box){
     final scale=MediaQuery.textScalerOf(context).scale(12);
     final cross=box.maxWidth<310||scale>16?2:showAll?3:box.maxWidth>=760?5:box.maxWidth>=510?4:3;
@@ -1612,10 +1610,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       const SizedBox(height:23),
       if(query.trim().isEmpty)...[
         const SectionLabel('الخدمات الأساسية'),const SizedBox(height:12),categoriesGrid(homeCategories,showAll:true),
-        if(homeFeatured.isNotEmpty)...[
-          const SizedBox(height:23),const SectionLabel('الفنيون المميزون'),const SizedBox(height:12),
-          ...homeFeatured.map(techCard),
-        ],
       ]else...[
         const SectionLabel('نتائج البحث'),const SizedBox(height:12),
         if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
