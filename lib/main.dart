@@ -65,19 +65,50 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
   border:Border.all(color:borderColor(context)),
 );
 const allAreas = 'جميع المناطق';
-const allCities = 'جميع المحافظات';
+// The first service coverage is North Basra, rather than all of Iraq.
+// Keep the original database province and area columns for future expansion.
+const northBasraTitle = 'شمال البصرة';
+const northBasraAreas = <String>[
+  'القرنة','المدينة','الدير','بني منصور','الثغر','الهوير',
+];
+const regionOptions = <String>[allAreas,...northBasraAreas];
+String normalizeRegion(String value)=>value.trim()
+  .replaceAll(RegExp(r'[\u064B-\u065F\u0670\u0640]'),'')
+  .replaceAll(RegExp(r'[أإآ]'),'ا').replaceAll('ة','ه')
+  .replaceAll(RegExp(r'\s+'),' ');
+bool isBasraProvince(String value){
+  final name=normalizeRegion(value).replaceFirst(RegExp(r'^محافظه +'),'');
+  return name=='البصره'||name=='بصره'||name=='شمال البصره';
+}
+String? northBasraArea(String value){
+  final name=normalizeRegion(value).replaceFirst(RegExp(r'^(قضاء|ناحيه) +'),'');
+  for(final area in northBasraAreas){
+    if(name==normalizeRegion(area))return area;
+  }
+  // Accept common alternative spellings without including other districts.
+  const aliases=<String,String>{
+    'قرنه':'القرنة','مدينه':'المدينة','دير':'الدير',
+    'بنى منصور':'بني منصور','بنيمنصور':'بني منصور',
+    'ثغر':'الثغر','هوير':'الهوير',
+  };
+  return aliases[name];
+}
+bool isNorthBasraRegion(String province,String area)=>
+  isBasraProvince(province)&&northBasraArea(area)!=null;
+String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
+String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.7';
-const appReleaseBuild = 807;
+const appVersion = '8.8';
+const appReleaseBuild = 808;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
     'السلام عليكم، أرغب بالانضمام إلى تطبيق KHIDMATAK كفني.\n\n'
     'الاسم الكامل: \n'
     'الاختصاص: \n'
-    'المحافظة: \n'
-    'المنطقة: \n'
+    'المحافظة: البصرة\n'
+    'المنطقة (شمال البصرة): \n'
     'رقم الهاتف: \n'
     'نبذة عن الخبرة والخدمات: ';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -220,8 +251,8 @@ class Technician {
   });
   factory Technician.fromJson(Map<String, dynamic> j) => Technician(
     id: j['id'].toString(), categoryId: j['category_id'].toString(),
-    name: j['name'] as String, province: j['province'] as String,
-    area: j['area'] as String, description: j['description'] as String? ?? '',
+    name: j['name'] as String, province: isBasraProvince(j['province'] as String)?'البصرة':(j['province'] as String),
+    area: northBasraArea(j['area'] as String)??(j['area'] as String), description: j['description'] as String? ?? '',
     details: j['details'] as String? ?? '', phone: j['phone'] as String?,
     whatsapp: j['whatsapp'] as String?, photo: j['photo_url'] as String?,
     featured: j['featured']==true,portfolio:portfolioImages(j['portfolio_urls']),
@@ -344,10 +375,13 @@ class Directory {
     // is missing them. Keep featured sorting if the gallery has not been added.
     while(true){
       try {
-        return await getRows('technicians',{
+        final rows=await getRows('technicians',{
           'select':<String>[fields,...optional].join(','),'active':'eq.true',
+          'province':'in.(البصرة,البصره,بصرة,بصره,محافظة البصرة,محافظة البصره,شمال البصرة,شمال البصره)',
           'order':optional.contains('featured')?'featured.desc,name.asc':'name.asc',
         });
+        return rows.where((row)=>row['province'] is String&&row['area'] is String&&
+          isNorthBasraRegion(row['province'] as String,row['area'] as String)).toList();
       } catch (e) {
         final message=e.toString();
         if(!(message.contains('42703')||message.contains('PGRST204')))rethrow;
@@ -1175,7 +1209,7 @@ class Home extends StatefulWidget {
 }
 class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab=0;
-  String province=allCities,area=allAreas,query='';
+  String area=allAreas,query='';
   final search=TextEditingController();
   final serviceSearch=TextEditingController();
   String serviceQuery='';
@@ -1206,8 +1240,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.initState();
     favorites=(widget.prefs.getStringList('favorites')??[]).toSet();
     _noticeInbox.value=NoticeInbox(readIds:(widget.prefs.getStringList('notice_read_ids')??[]).toSet());
-    province=widget.prefs.getString('province')??allCities;
-    area=widget.prefs.getString('area')??allAreas;
+    // Migrate old saved selections: an unsupported region falls back to all
+    // supported northern areas; existing favorite IDs are not deleted.
+    final previousProvince=widget.prefs.getString('province');
+    area=previousProvince!=null&&previousProvince!='جميع المحافظات'&&!isBasraProvince(previousProvince)
+      ?allAreas:validRegionFilter(widget.prefs.getString('area'));
+    unawaited(widget.prefs.remove('province'));
+    unawaited(widget.prefs.setString('area',area));
     WidgetsBinding.instance.addObserver(this);
     _foreground=WidgetsBinding.instance.lifecycleState==null ||
         WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
@@ -1274,17 +1313,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
   List<Technician> _orderedTechnicians(List<Map<String,dynamic>> rows){
-    final fetched=rows.map(Technician.fromJson).toList();
+    final fetched=rows.where((row)=>row['province'] is String&&row['area'] is String&&
+      isNorthBasraRegion(row['province'] as String,row['area'] as String)).map(Technician.fromJson).toList();
     return [...fetched.where((x)=>x.featured),...fetched.where((x)=>!x.featured)];
   }
   void _setDirectory(DirectorySnapshot? snapshot){
-    categories=snapshot?.categories??[];
-    technicians=snapshot?.technicians??[];
-    _directory.value=snapshot;
-    if(snapshot!=null){
+    // Apply the same coverage rule to every source, including legacy cache
+    // and demo data, so favorites and detail routes cannot show outside rows.
+    final scoped=snapshot==null?null:DirectorySnapshot(snapshot.categories,
+      snapshot.technicians.where((t)=>isNorthBasraRegion(t.province,t.area)).toList(),
+      snapshot.updatedAt,cached:snapshot.cached);
+    categories=scoped?.categories??[];
+    technicians=scoped?.technicians??[];
+    _directory.value=scoped;
+    if(scoped!=null){
       loading=false;
-      if(!provinces.contains(province))province=allCities;
-      if(!areas.contains(area))area=allAreas;
+      area=validRegionFilter(area);
     }
   }
   Future<void> loadAds() async {
@@ -1466,12 +1510,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         const SnackBar(content:Text('تعذر فتح رابط التحديث. حاول لاحقاً.')));
     }
   }
-  List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
-  List<String> get areas=>[allAreas,...(technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
   void saveFilters(){
-    widget.prefs.setString('province',province);widget.prefs.setString('area',area);
+    widget.prefs.setString('area',validRegionFilter(area));
   }
-  bool inRegion(Technician t)=>(province==allCities||t.province==province)&&(area==allAreas||t.area==area);
+  bool inRegion(Technician t)=>isNorthBasraRegion(t.province,t.area)&&
+    (area==allAreas||northBasraArea(t.area)==area);
   bool matches(Technician t)=>query.trim().isEmpty||'${t.name} ${t.description} ${categoryName(t.categoryId)} ${t.area}'.contains(query.trim());
   String categoryName(String id){
     for(final c in categories){if(c.id==id)return c.name;}return 'خدمات أخرى';
@@ -1482,36 +1525,35 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   void selectTab(int i){if(i!=tab){HapticFeedback.selectionClick();setState(()=>tab=i);}}
   void filterSheet(){
-    String p=province,a=area;
-    showModalBottomSheet(context:context,showDragHandle:true,builder:(ctx)=>StatefulBuilder(builder:(ctx,localSet){
-      final available=[allAreas,...(technicians.where((t)=>p==allCities||t.province==p).map((t)=>t.area).toSet().toList()..sort())];
-      if(!available.contains(a))a=allAreas;
-      return SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(20,0,20,20),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Text('تصفية حسب المنطقة',style:Theme.of(ctx).textTheme.titleLarge),
-        const SizedBox(height:16),
-        DropdownButtonFormField<String>(key:ValueKey('province-$p'),value:p,isExpanded:true,decoration:const InputDecoration(labelText:'المحافظة'),
-          items:provinces.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
-          onChanged:(s)=>localSet((){p=s??allCities;a=allAreas;})),
+    String a=validRegionFilter(area);
+    showModalBottomSheet(context:context,showDragHandle:true,isScrollControlled:true,
+      builder:(ctx)=>StatefulBuilder(builder:(ctx,localSet){
+      return SafeArea(child:SingleChildScrollView(child:Padding(
+        padding:const EdgeInsets.fromLTRB(20,0,20,20),
+        child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Text('مناطق شمال البصرة',style:Theme.of(ctx).textTheme.titleLarge),
         const SizedBox(height:12),
-        DropdownButtonFormField<String>(key:ValueKey('area-$p-$a'),value:a,isExpanded:true,decoration:const InputDecoration(labelText:'المنطقة'),
-          items:available.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
-          onChanged:(s)=>localSet(()=>a=s??allAreas)),
+        DropdownButtonFormField<String>(key:ValueKey(a),value:a,isExpanded:true,
+          decoration:const InputDecoration(labelText:'اختيار المنطقة'),
+          items:regionOptions.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
+          onChanged:(s)=>localSet(()=>a=validRegionFilter(s))),
         const SizedBox(height:16),
-        FilledButton(onPressed:(){setState((){province=p;area=a;});saveFilters();Navigator.pop(ctx);},child:const Text('عرض النتائج')),
-        TextButton(onPressed:()=>localSet((){p=allCities;a=allAreas;}),child:const Text('إعادة ضبط')),
-      ])));
+        FilledButton(onPressed:(){setState(()=>area=a);saveFilters();Navigator.pop(ctx);},
+          child:const Text('عرض النتائج')),
+        TextButton(onPressed:()=>localSet(()=>a=allAreas),child:const Text('إعادة ضبط')),
+      ]))));
     }));
   }
   Widget regionButton()=>OutlinedButton.icon(onPressed:filterSheet,icon:const Icon(Icons.location_on_outlined),
-    label:Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis));
+    label:Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis));
   void details(Technician t)=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:_directory,
     category:categoryName(t.categoryId),isFavorite:()=>favorites.contains(t.id),onFavorite:()=>toggleFavorite(t.id))));
   Widget techCard(Technician t)=>TechnicianCard(tech:t,category:categoryName(t.categoryId),saved:favorites.contains(t.id),
     onFavorite:()=>toggleFavorite(t.id),onDetail:()=>details(t));
   void openCategory(ServiceCategory c){
     Navigator.push(context,MaterialPageRoute(builder:(_)=>CategoryPage(category:c,directory:_directory,
-      initialProvince:province,initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
-      onFilters:(p,a){setState((){province=p;area=a;});saveFilters();})));
+      initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
+      onFilters:(a){setState(()=>area=validRegionFilter(a));saveFilters();})));
   }
   Widget locationPanel(){
     final dark=isNight(context);
@@ -1533,7 +1575,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:12,fontWeight:FontWeight.w500)),
             const SizedBox(height:3),
-            Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,
+            Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis,
               style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:15,fontWeight:FontWeight.w700)),
           ])),
           Icon(Icons.keyboard_arrow_down_rounded,color:primary,size:23),
@@ -1712,7 +1754,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:Column(children:[
       ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),
-        subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),
+        subtitle:Text(regionLabel(area)),trailing:const Icon(Icons.chevron_left_rounded),
         enabled:!_maintenanceMode,onTap:_maintenanceMode?null:filterSheet),
       const Divider(height:1,indent:15,endIndent:15),
       ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),
@@ -2039,7 +2081,7 @@ const privacySections=<PolicySection>[
   PolicySection('حول خدماتك',
     'KHIDMATAK دليل للخدمات المنزلية تديره إدارة خدماتك. يتيح تصفح الأقسام واختيار الفنيين والتواصل معهم مباشرة. لا يتطلب تصفح الدليل إنشاء حساب للزبون.'),
   PolicySection('بيانات الزبائن وتفضيلات الجهاز',
-    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمنطقة التي تختارها يدوياً ضمن شمال البصرة، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
   PolicySection('التصفح دون اتصال',
     'يعرض التطبيق آخر بيانات منشورة محفوظة محلياً للأقسام والفنيين والإشعارات لمدة تصل إلى سبعة أيام عند تعذر تحديثها، وبالإعلانات لمدة يوم واحد. تُزال النسخ المنتهية عند فحصها أو تُستبدل بالبيانات الجديدة. قد تُحفظ الصور التي عُرضت في ذاكرة التخزين المؤقت على الجهاز. قد تكون هذه المعلومات قديمة، وتتم مزامنتها عند نجاح الاتصال مجدداً. يمكنك إزالة النسخ المحلية بمسح بيانات التطبيق من إعدادات الجهاز. الاتصال وواتساب والبلاغات تحتاج إلى خدمة الاتصال المناسبة.'),
   PolicySection('بيانات الفنيين المنشورة',
@@ -2218,22 +2260,20 @@ class CircleNav extends StatelessWidget {
 class CategoryPage extends StatefulWidget {
   final ServiceCategory category;
   final ValueNotifier<DirectorySnapshot?> directory;
-  final String initialProvince,initialArea;
+  final String initialArea;
   final Set<String> favorites;
   final ValueChanged<String> onFavorite;
-  final void Function(String,String) onFilters;
-  const CategoryPage({super.key,required this.category,required this.directory,required this.initialProvince,
+  final ValueChanged<String> onFilters;
+  const CategoryPage({super.key,required this.category,required this.directory,
     required this.initialArea,required this.favorites,required this.onFavorite,required this.onFilters});
   @override State<CategoryPage> createState()=>_CategoryPageState();
 }
 class _CategoryPageState extends State<CategoryPage>{
-  late String province,area;
+  late String area;
   String query='';
   List<Technician> get technicians=>widget.directory.value?.technicians??const [];
   List<Technician> get all=>technicians.where((t)=>t.categoryId==widget.category.id).toList();
-  List<String> get provinces=>[allCities,...(technicians.map((t)=>t.province).toSet().toList()..sort())];
-  List<String> get areas=>[allAreas,...(technicians.where((t)=>province==allCities||t.province==province).map((t)=>t.area).toSet().toList()..sort())];
-  @override void initState(){super.initState();province=widget.initialProvince;area=widget.initialArea;}
+  @override void initState(){super.initState();area=validRegionFilter(widget.initialArea);}
   @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
     valueListenable:widget.directory,builder:(context,snapshot,_){
     if(snapshot==null||!snapshot.categories.any((c)=>c.id==widget.category.id)){
@@ -2241,9 +2281,9 @@ class _CategoryPageState extends State<CategoryPage>{
         child:EmptyState(text:'القسم غير متاح حالياً. عد إلى الصفحة الرئيسية لتحديث البيانات.')));
     }
     final category=snapshot.categories.firstWhere((c)=>c.id==widget.category.id);
-    if(!provinces.contains(province))province=allCities;
-    if(!areas.contains(area))area=allAreas;
-    final results=all.where((t)=>(province==allCities||t.province==province)&&(area==allAreas||t.area==area)&&'${t.name} ${t.description}'.contains(query.trim())).toList();
+    final results=all.where((t)=>isNorthBasraRegion(t.province,t.area)&&
+      (area==allAreas||northBasraArea(t.area)==area)&&
+      '${t.name} ${t.description}'.contains(query.trim())).toList();
     return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
       CachedDirectoryNotice(snapshot:snapshot),
       Container(padding:const EdgeInsets.all(13),decoration:panelDecoration(context),child:Row(children:[
@@ -2252,26 +2292,14 @@ class _CategoryPageState extends State<CategoryPage>{
           style:Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight:FontWeight.w600))),
       ])),
       const SizedBox(height:16),
-      LayoutBuilder(builder:(context,constraints){
-        final provinceField=DropdownButtonFormField<String>(
-          value:province,isExpanded:true,
-          style:Theme.of(context).textTheme.bodyMedium,
-          items:provinces.map((s)=>DropdownMenuItem(value:s,child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
-          decoration:const InputDecoration(labelText:'المحافظة',isDense:true),
-          onChanged:(s){setState((){province=s??allCities;area=allAreas;});widget.onFilters(province,area);},
-        );
-        final areaField=DropdownButtonFormField<String>(
-          key:ValueKey(province),value:area,isExpanded:true,
-          style:Theme.of(context).textTheme.bodyMedium,
-          items:areas.map((s)=>DropdownMenuItem(value:s,child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
-          decoration:const InputDecoration(labelText:'المنطقة',isDense:true),
-          onChanged:(s){setState(()=>area=s??allAreas);widget.onFilters(province,area);},
-        );
-        return constraints.maxWidth>=320 && MediaQuery.textScalerOf(context).scale(14)<=18
-          ? Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-              Expanded(child:provinceField),const SizedBox(width:8),Expanded(child:areaField)])
-          : Column(children:[provinceField,const SizedBox(height:8),areaField]);
-      }),
+      DropdownButtonFormField<String>(
+        key:ValueKey(area),value:area,isExpanded:true,
+        style:Theme.of(context).textTheme.bodyMedium,
+        items:regionOptions.map((s)=>DropdownMenuItem(value:s,
+          child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
+        decoration:const InputDecoration(labelText:'المنطقة • شمال البصرة',isDense:true),
+        onChanged:(s){setState(()=>area=validRegionFilter(s));widget.onFilters(area);},
+      ),
       const SizedBox(height:8),
       TextField(onChanged:(s)=>setState(()=>query=s),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'ابحث عن فني')),
       const SizedBox(height:20),SectionLabel('الفنيون المتوفرون',trailing:Container(
