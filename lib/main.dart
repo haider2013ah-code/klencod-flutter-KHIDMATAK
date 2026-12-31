@@ -938,6 +938,8 @@ class _HomeState extends State<Home> {
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     const JoinTechnicianCard(),
     const SizedBox(height:12),
+    const ShareAppCard(),
+    const SizedBox(height:12),
     Container(padding:const EdgeInsets.all(15),decoration:panelDecoration(context),child:Column(
       crossAxisAlignment:CrossAxisAlignment.start,children:[
         Text('المظهر',style:Theme.of(context).textTheme.titleMedium),
@@ -970,7 +972,7 @@ class _HomeState extends State<Home> {
     ])),
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.3'))),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.4'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
@@ -989,7 +991,7 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7.3',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7.4',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );
@@ -1038,6 +1040,73 @@ class JoinTechnicianCard extends StatelessWidget {
         label:const Text('التواصل عبر واتساب'),
       ),
     ]),
+  );
+}
+
+// Optional distribution setting. Missing/empty rows or network errors must
+// never prevent users from sharing the application's description.
+class ShareAppCard extends StatefulWidget {
+  const ShareAppCard({super.key});
+  @override State<ShareAppCard> createState()=>_ShareAppCardState();
+}
+
+class _ShareAppCardState extends State<ShareAppCard> {
+  bool _sharing=false;
+  Future<String?> _downloadLink() async {
+    if(!Directory.configured)return null;
+    try {
+      final rows=await Directory.getRows('khidmatak_app_distribution',{
+        'select':'download_url','id':'eq.1','limit':'1',
+      }).timeout(const Duration(seconds:4));
+      if(rows.isEmpty)return null;
+      final raw=rows.first['download_url'];
+      if(raw is! String || raw.trim().isEmpty)return null;
+      final uri=Uri.tryParse(raw.trim());
+      if(uri==null||uri.scheme!='https'||uri.host.isEmpty||uri.userInfo.isNotEmpty)return null;
+      return uri.toString();
+    }catch(_){return null;}
+  }
+  Future<void> _share(BuildContext context) async {
+    if(_sharing)return;
+    final render=context.findRenderObject();
+    final Rect? origin=render is RenderBox&&render.hasSize
+        ?render.localToGlobal(Offset.zero)&render.size:null;
+    setState(()=>_sharing=true);
+    try{
+      final link=await _downloadLink();
+      if(!mounted)return;
+      const description='KHIDMATAK | خدماتك\n'
+          'كل الخدمات المنزلية في مكان واحد. اختر الفني المناسب حسب اختصاصه ومنطقته، وتواصل معه مباشرة.';
+      final message=link==null?description:'$description\n\nتحميل التطبيق:\n$link';
+      await Share.share(message,subject:'KHIDMATAK | خدماتك',sharePositionOrigin:origin);
+    }catch(_){
+      if(mounted)ScaffoldMessenger.of(this.context).showSnackBar(
+        const SnackBar(content:Text('تعذر فتح المشاركة. حاول مرة أخرى.')));
+    }finally{
+      if(mounted)setState(()=>_sharing=false);
+    }
+  }
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context,radius:20),
+    child:Material(
+      color:Colors.transparent,
+      borderRadius:BorderRadius.circular(20),
+      clipBehavior:Clip.antiAlias,
+      child:Builder(builder:(tileContext)=>ListTile(
+        enabled:!_sharing,
+        onTap:_sharing?null:()=>_share(tileContext),
+        contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:8),
+        leading:Container(width:48,height:48,decoration:BoxDecoration(
+          color:accentWash(context),borderRadius:BorderRadius.circular(13),
+        ),child:Icon(Icons.share_outlined,color:accentColor(context),size:25)),
+        title:Text('شارك تطبيق خدماتك',style:Theme.of(context).textTheme.titleMedium),
+        subtitle:Text('مشاركة نبذة التطبيق ورابطه عند توفره',
+          style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+        trailing:_sharing
+          ?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2))
+          :const Icon(Icons.chevron_left_rounded),
+      )),
+    ),
   );
 }
 
