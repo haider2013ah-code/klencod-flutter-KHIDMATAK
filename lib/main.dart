@@ -56,9 +56,9 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
-// Increase both values when publishing the next build (7.7 => 707).
-const appVersion = '7.6';
-const appReleaseBuild = 706;
+// Increase both values when publishing the next build (7.8 => 708).
+const appVersion = '7.7';
+const appReleaseBuild = 707;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -741,7 +741,7 @@ class Home extends StatefulWidget {
   const Home({super.key,required this.prefs,required this.mode,required this.onMode});
   @override State<Home> createState()=>_HomeState();
 }
-class _HomeState extends State<Home> {
+class _HomeState extends State<Home> with WidgetsBindingObserver {
   int tab=0;
   String province=allCities,area=allAreas,query='';
   final search=TextEditingController();
@@ -753,6 +753,11 @@ class _HomeState extends State<Home> {
   AppUpdateInfo? _availableUpdate;
   int? _dismissedUpdateBuild;
   bool _checkingUpdate=false;
+  bool _maintenanceMode=false;
+  bool _serviceStatusKnown=false;
+  bool _foreground=true;
+  String _maintenanceMessage='';
+  Timer? _statusTimer;
   bool loading=true;
   String? error;
   bool get demo=>!Directory.configured;
@@ -761,9 +766,24 @@ class _HomeState extends State<Home> {
     favorites=(widget.prefs.getStringList('favorites')??[]).toSet();
     province=widget.prefs.getString('province')??allCities;
     area=widget.prefs.getString('area')??allAreas;
+    WidgetsBinding.instance.addObserver(this);
+    _foreground=WidgetsBinding.instance.lifecycleState==null ||
+        WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
     load();
+    _statusTimer=Timer.periodic(const Duration(seconds:60),(_){
+      if(_foreground&&mounted)unawaited(checkForUpdate());
+    });
   }
-  @override void dispose(){search.dispose();super.dispose();}
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    _foreground=state==AppLifecycleState.resumed;
+    if(_foreground&&mounted)unawaited(checkForUpdate());
+  }
+  @override void dispose(){
+    _statusTimer?.cancel();
+    WidgetsBinding.instance.removeObserver(this);
+    search.dispose();
+    super.dispose();
+  }
   Future<void> loadAds() async {
     final request=++adRequest;
     if(demo)return;
@@ -808,9 +828,10 @@ class _HomeState extends State<Home> {
       if(mounted)setState((){loading=false;error=detail;});
     }
   }
-  Future<void> checkForUpdate({bool manual=false}) async{
+  Future<void> checkForUpdate({bool manual=false,bool maintenanceRetry=false}) async{
     if(_checkingUpdate||!mounted)return;
     if(!Directory.configured){
+      if(!_serviceStatusKnown)setState(()=>_serviceStatusKnown=true);
       if(manual)ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content:Text('التحقق غير متاح في النسخة غير المتصلة بالخادم.')));
       return;
@@ -820,10 +841,19 @@ class _HomeState extends State<Home> {
       final info=await AppUpdateInfo.fetch();
       if(!mounted)return;
       final newer=info.build>appReleaseBuild;
+      final enteringMaintenance=info.maintenanceMode&&!_maintenanceMode;
+      final leavingMaintenance=!info.maintenanceMode&&_maintenanceMode;
       setState((){
         _availableUpdate=newer&&info.download!=null?info:null;
+        _maintenanceMode=info.maintenanceMode;
+        _maintenanceMessage=info.maintenanceMessage;
+        if(enteringMaintenance&&tab!=3)tab=0;
         if(manual)_dismissedUpdateBuild=null;
       });
+      // Close open directory routes when maintenance begins. This is a UI gate,
+      // not a server-side data access restriction or an outage simulation.
+      if(enteringMaintenance)Navigator.of(context).popUntil((route)=>route.isFirst);
+      if(leavingMaintenance&&!loading)unawaited(load());
       if(manual){
         if(newer&&info.download!=null){
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -839,10 +869,16 @@ class _HomeState extends State<Home> {
       }
     }catch(_){
       if(!mounted)return;
-      if(manual)ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content:Text('تعذر التحقق من التحديثات. حاول لاحقاً.')));
+      if(manual||maintenanceRetry)ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content:Text(maintenanceRetry?'تعذر التحقق من حالة الصيانة. حاول لاحقاً.'
+            :'تعذر التحقق من التحديثات. حاول لاحقاً.')));
     }finally{
-      if(mounted)setState(()=>_checkingUpdate=false);
+      // If the server cannot be contacted, keep the last known maintenance
+      // state. An initial failure does not permanently block the directory.
+      if(mounted)setState((){
+        _checkingUpdate=false;
+        _serviceStatusKnown=true;
+      });
     }
   }
   Future<void> openAvailableUpdate() async{
@@ -1028,7 +1064,8 @@ class _HomeState extends State<Home> {
     const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:Column(children:[
       ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),
-        subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),onTap:filterSheet),
+        subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),
+        enabled:!_maintenanceMode,onTap:_maintenanceMode?null:filterSheet),
       const Divider(height:1,indent:15,endIndent:15),
       ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
       const Divider(height:1,indent:15,endIndent:15),
@@ -1066,9 +1103,13 @@ class _HomeState extends State<Home> {
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
         tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded))),
     ]),
-    // Keep privacy, terms and support reachable even when the directory is offline.
-    body:tab==3&&(loading||error!=null)?settingsPage()
-      :loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+    // Settings remain accessible when maintenance or a network error is active.
+    body:tab==3&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
+      :_maintenanceMode?MaintenancePage(
+        message:_maintenanceMessage,checking:_checkingUpdate,
+        onRetry:()=>checkForUpdate(maintenanceRetry:true),onSettings:()=>selectTab(3),
+      )
+      :loading||!_serviceStatusKnown?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
       const Text('تعذر الاتصال بقاعدة البيانات',textAlign:TextAlign.center,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
       const SizedBox(height:12),
@@ -1083,6 +1124,53 @@ class _HomeState extends State<Home> {
       const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
+  );
+}
+
+class MaintenancePage extends StatelessWidget {
+  final String message;
+  final bool checking;
+  final VoidCallback onRetry,onSettings;
+  const MaintenancePage({super.key,required this.message,required this.checking,
+    required this.onRetry,required this.onSettings});
+  @override Widget build(BuildContext context)=>Center(
+    child:SingleChildScrollView(
+      padding:const EdgeInsets.symmetric(horizontal:20,vertical:24),
+      child:ConstrainedBox(constraints:const BoxConstraints(maxWidth:440),
+        child:Container(
+          padding:const EdgeInsets.all(24),
+          decoration:panelDecoration(context,radius:28),
+          child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            Center(child:Container(
+              width:84,height:84,
+              decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(26)),
+              child:Icon(Icons.construction_rounded,size:40,color:accentColor(context)),
+            )),
+            const SizedBox(height:20),
+            Text('التطبيق تحت الصيانة',textAlign:TextAlign.center,
+              style:Theme.of(context).textTheme.headlineSmall),
+            const SizedBox(height:10),
+            Text(message.trim().isEmpty
+                ?'نعمل على تحسين خدماتك. نعتذر عن الإزعاج، يرجى المحاولة لاحقاً.'
+                :message,
+              textAlign:TextAlign.center,
+              style:Theme.of(context).textTheme.bodyMedium?.copyWith(height:1.75,color:subtleText(context))),
+            const SizedBox(height:24),
+            FilledButton.icon(
+              onPressed:checking?null:onRetry,
+              icon:checking?const SizedBox(width:18,height:18,
+                child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.refresh_rounded),
+              label:Text(checking?'جارٍ التحقق...':'التحقق مجدداً'),
+            ),
+            const SizedBox(height:8),
+            OutlinedButton.icon(onPressed:onSettings,icon:const Icon(Icons.settings_outlined),
+              label:const Text('الإعدادات')),
+            const SizedBox(height:20),
+            const Center(child:BrandWordmark(fontSize:15)),
+          ]),
+        ),
+      ),
+    ),
   );
 }
 
@@ -1290,27 +1378,32 @@ class PolicyPage extends StatelessWidget {
 // Only an explicitly newer build and valid HTTPS URL enable the notice.
 class AppUpdateInfo {
   final int build;
-  final String version,message;
+  final String version,message,maintenanceMessage;
   final Uri? download;
+  final bool maintenanceMode;
   const AppUpdateInfo({required this.build,required this.version,
-    required this.message,required this.download});
+    required this.message,required this.download,
+    this.maintenanceMode=false,this.maintenanceMessage=''});
   static Future<AppUpdateInfo> fetch() async{
+    // This single-row public configuration contains only customer-facing
+    // settings. Selecting the row also supports the older 7.6 SQL schema.
     final rows=await Directory.getRows('khidmatak_app_distribution',{
-      'select':'latest_build,latest_version,update_message,download_url',
-      'id':'eq.1','limit':'1',
+      'select':'*','id':'eq.1','limit':'1',
     }).timeout(const Duration(seconds:5));
     if(rows.isEmpty)throw Exception('Distribution settings unavailable');
     final row=rows.first;
     final build=int.tryParse(row['latest_build']?.toString()??'');
-    if(build==null||build<0)throw Exception('Invalid release number');
+    final validBuild=build!=null&&build>=0?build:0;
     final rawVersion=(row['latest_version'] as String? ?? '').trim();
-    final version=rawVersion.isEmpty?'${build~/100}.${build%100}':rawVersion;
+    final version=rawVersion.isEmpty?'${validBuild~/100}.${validBuild%100}':rawVersion;
     final rawLink=(row['download_url'] as String? ?? '').trim();
     final uri=Uri.tryParse(rawLink);
     final valid=uri!=null&&uri.scheme=='https'&&uri.host.isNotEmpty&&uri.userInfo.isEmpty;
     final rawMessage=(row['update_message'] as String? ?? '').trim();
-    return AppUpdateInfo(build:build,version:version,
-      message:rawMessage,download:valid?uri:null);
+    return AppUpdateInfo(build:validBuild,version:version,
+      message:rawMessage,download:valid?uri:null,
+      maintenanceMode:row['maintenance_mode']==true,
+      maintenanceMessage:(row['maintenance_message'] as String? ?? '').trim());
   }
 }
 
