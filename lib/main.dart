@@ -56,9 +56,9 @@ BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecor
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
-// Increase both values when publishing the next build (8.0 => 800).
-const appVersion = '7.9';
-const appReleaseBuild = 709;
+// Increase both values when publishing the next build (8.1 => 801).
+const appVersion = '8.0';
+const appReleaseBuild = 800;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -141,11 +141,13 @@ class NoticeInbox {
 class Technician {
   final String id, categoryId, name, province, area, description, details;
   final String? phone, whatsapp, photo;
+  final List<String> portfolio;
   final bool demo,featured;
   const Technician({
     required this.id, required this.categoryId, required this.name,
     required this.province, required this.area, required this.description,
     required this.details, this.phone, this.whatsapp, this.photo, this.demo = false, this.featured = false,
+    this.portfolio = const [],
   });
   factory Technician.fromJson(Map<String, dynamic> j) => Technician(
     id: j['id'].toString(), categoryId: j['category_id'].toString(),
@@ -153,8 +155,20 @@ class Technician {
     area: j['area'] as String, description: j['description'] as String? ?? '',
     details: j['details'] as String? ?? '', phone: j['phone'] as String?,
     whatsapp: j['whatsapp'] as String?, photo: j['photo_url'] as String?,
-    featured: j['featured']==true,
+    featured: j['featured']==true,portfolio:portfolioImages(j['portfolio_urls']),
   );
+  static List<String> portfolioImages(dynamic value){
+    if(value is! List)return const [];
+    final urls=<String>{};
+    for(final item in value.whereType<String>()){
+      final url=item.trim();final uri=Uri.tryParse(url);
+      if(url.length<=2048&&!RegExp(r'\s').hasMatch(url)&&uri!=null&&uri.scheme=='https'&&uri.host.isNotEmpty&&uri.userInfo.isEmpty){
+        urls.add(url);
+        if(urls.length==6)break;
+      }
+    }
+    return urls.toList(growable:false);
+  }
 }
 
 const demoCategories = [
@@ -214,18 +228,22 @@ class Directory {
   }
   static Future<List<Map<String,dynamic>>> technicianRows() async {
     const fields='id,category_id,name,province,area,description,details,phone,whatsapp,photo_url';
-    try {
-      return await getRows('technicians',{
-        'select':'$fields,featured','active':'eq.true','order':'featured.desc,name.asc',
-      });
-    } catch (e) {
-      // A server not yet upgraded can still display the normal directory.
-      final message=e.toString();
-      if(!message.contains('featured')||
-          !(message.contains('42703')||message.contains('PGRST204')))rethrow;
-      return getRows('technicians',{
-        'select':fields,'active':'eq.true','order':'name.asc',
-      });
+    final optional=<String>['featured','portfolio_urls'];
+    // Retry only for the two optional columns when the older server schema
+    // is missing them. Keep featured sorting if the gallery has not been added.
+    while(true){
+      try {
+        return await getRows('technicians',{
+          'select':<String>[fields,...optional].join(','),'active':'eq.true',
+          'order':optional.contains('featured')?'featured.desc,name.asc':'name.asc',
+        });
+      } catch (e) {
+        final message=e.toString();
+        if(!(message.contains('42703')||message.contains('PGRST204')))rethrow;
+        final missing=optional.where((name)=>message.contains(name)).toList();
+        if(missing.isEmpty)rethrow;
+        optional.removeWhere(missing.contains);
+      }
     }
   }
   static Future<void> report(String id, String reason) async {
@@ -1471,7 +1489,7 @@ const privacySections=<PolicySection>[
   PolicySection('بيانات الزبائن وتفضيلات الجهاز',
     'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
   PolicySection('بيانات الفنيين المنشورة',
-    'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
+    'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة وصور الأعمال إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
   PolicySection('البلاغات والاتصال بالخادم',
     'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
   PolicySection('المشاركة والروابط الخارجية',
@@ -1819,6 +1837,88 @@ Future<void> contact(BuildContext context,String raw,bool whatsapp) async {
     if(!await launchUrl(uri,mode:LaunchMode.externalApplication))throw Exception();
   }catch(_){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر فتح تطبيق التواصل.')));}
 }
+// Only administrator-published, HTTPS work images are rendered.
+class PortfolioGallery extends StatelessWidget {
+  final List<String> images;
+  const PortfolioGallery({super.key,required this.images});
+  @override Widget build(BuildContext context)=>Container(
+    padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:20),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[
+        Icon(Icons.photo_library_outlined,color:accentColor(context),size:22),const SizedBox(width:8),
+        Expanded(child:Text('معرض الأعمال',style:Theme.of(context).textTheme.titleMedium)),
+        Text(images.length==1?'صورة واحدة':'${images.length} صور',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+      ]),const SizedBox(height:12),
+      LayoutBuilder(builder:(context,constraints)=>GridView.builder(
+        padding:EdgeInsets.zero,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
+        gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(
+          crossAxisCount:constraints.maxWidth>=600?3:2,crossAxisSpacing:8,mainAxisSpacing:8,childAspectRatio:1.24,
+        ),itemCount:images.length,itemBuilder:(context,index)=>Material(
+          color:accentWash(context),clipBehavior:Clip.antiAlias,borderRadius:BorderRadius.circular(13),
+          child:InkWell(onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>PortfolioViewer(images:images,initialIndex:index),
+          )),child:Semantics(button:true,label:'عرض صورة العمل ${index+1}',child:Stack(fit:StackFit.expand,children:[
+            PortfolioImage(url:images[index],fit:BoxFit.cover,thumbnail:true),
+            PositionedDirectional(bottom:6,end:6,child:Container(
+              padding:const EdgeInsets.all(5),decoration:BoxDecoration(color:Colors.black54,borderRadius:BorderRadius.circular(8)),
+              child:const Icon(Icons.zoom_out_map_rounded,color:Colors.white,size:16),
+            )),
+          ]))),
+        ),
+      )),
+    ]),
+  );
+}
+class PortfolioImage extends StatelessWidget {
+  final String url;
+  final BoxFit fit;
+  final bool thumbnail;
+  const PortfolioImage({super.key,required this.url,this.fit=BoxFit.contain,this.thumbnail=false});
+  @override Widget build(BuildContext context)=>Image.network(url,fit:fit,
+    cacheWidth:thumbnail?640:null,
+    loadingBuilder:(context,child,progress)=>progress==null?child:Center(child:SizedBox(
+      width:22,height:22,child:CircularProgressIndicator(strokeWidth:2,color:thumbnail?accentColor(context):Colors.white70),
+    )),
+    errorBuilder:(_,__,___)=>Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      Icon(Icons.broken_image_outlined,color:thumbnail?subtleText(context):Colors.white70,size:28),
+      const SizedBox(height:4),Text('الصورة غير متاحة',style:TextStyle(color:thumbnail?subtleText(context):Colors.white70,fontSize:12)),
+    ])),
+  );
+}
+class PortfolioViewer extends StatefulWidget {
+  final List<String> images;
+  final int initialIndex;
+  const PortfolioViewer({super.key,required this.images,required this.initialIndex});
+  @override State<PortfolioViewer> createState()=>_PortfolioViewerState();
+}
+class _PortfolioViewerState extends State<PortfolioViewer>{
+  late final PageController controller;
+  late int current;
+  @override void initState(){super.initState();current=widget.initialIndex;controller=PageController(initialPage:current);}
+  @override void dispose(){controller.dispose();super.dispose();}
+  @override Widget build(BuildContext context)=>Scaffold(
+    backgroundColor:const Color(0xFF101211),
+    appBar:AppBar(backgroundColor:const Color(0xFF101211),foregroundColor:Colors.white,
+      title:Text('معرض الأعمال • ${current+1}/${widget.images.length}')),
+    body:SafeArea(child:Column(children:[
+      Expanded(child:PageView.builder(controller:controller,itemCount:widget.images.length,
+        onPageChanged:(v)=>setState(()=>current=v),itemBuilder:(context,index)=>InteractiveViewer(
+          key:ValueKey(index),minScale:1,maxScale:4,child:Center(child:PortfolioImage(url:widget.images[index])),
+        ),
+      )),
+      Padding(padding:const EdgeInsets.fromLTRB(12,4,12,16),child:Row(mainAxisAlignment:MainAxisAlignment.spaceBetween,children:[
+        IconButton(tooltip:'الصورة السابقة',color:Colors.white,disabledColor:Colors.white24,
+          onPressed:current>0?()=>controller.previousPage(duration:const Duration(milliseconds:220),curve:Curves.easeOut):null,
+          icon:const Icon(Icons.chevron_right_rounded)),
+        Text('${current+1} / ${widget.images.length}',style:const TextStyle(color:Colors.white)),
+        IconButton(tooltip:'الصورة التالية',color:Colors.white,disabledColor:Colors.white24,
+          onPressed:current+1<widget.images.length?()=>controller.nextPage(duration:const Duration(milliseconds:220),curve:Curves.easeOut):null,
+          icon:const Icon(Icons.chevron_left_rounded)),
+      ])),
+    ])),
+  );
+}
+
 class TechnicianDetail extends StatefulWidget {
   final Technician tech;
   final String category;
@@ -1885,6 +1985,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
         const SizedBox(height:12),
         TextPanel(title:'تفاصيل العمل',text:t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details,icon:Icons.assignment_outlined),
         const SizedBox(height:12),
+        if(t.portfolio.isNotEmpty)...[PortfolioGallery(images:t.portfolio),const SizedBox(height:12)],
         Container(padding:const EdgeInsets.all(16),decoration:panelDecoration(context),
           child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
             Row(children:[Icon(Icons.phone_outlined,color:Theme.of(context).colorScheme.primary,size:20),
