@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,9 +8,39 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:http/http.dart' as http;
 
-const gold = Color(0xFFD4B77D);
-const ink = Color(0xFF202124);
-const mutedGold = Color(0xFF927238);
+const gold = Color(0xFFD7B978);
+const ink = Color(0xFF171B1B);
+const mutedGold = Color(0xFF81662C);
+const paper = Color(0xFFF6F5F1);
+const night = Color(0xFF111514);
+const darkSurface = Color(0xFF202524);
+
+Color categoryTone(String id) => const <String, Color>{
+  'ac': Color(0xFF356D98),
+  'electric': Color(0xFF99701F),
+  'carpentry': Color(0xFF9B633A),
+  'plumbing': Color(0xFF377D82),
+  'paint': Color(0xFFB56863),
+  'cleaning': Color(0xFF42816D),
+  'pests': Color(0xFF907143),
+  'washer': Color(0xFF716499),
+  'more': Color(0xFF69736F),
+}[id] ?? mutedGold;
+
+Color serviceColor(BuildContext context,String id){
+  final tone=categoryTone(id);
+  return Theme.of(context).brightness==Brightness.dark
+      ? Color.lerp(tone,Colors.white,.35)! : tone;
+}
+Color borderColor(BuildContext context)=>Theme.of(context).brightness==Brightness.dark
+    ?const Color(0xFF343A37):const Color(0xFFE8E5DB);
+Color subtleText(BuildContext context)=>Theme.of(context).brightness==Brightness.dark
+    ?const Color(0xFFB6BEB9):const Color(0xFF646A66);
+BoxDecoration panelDecoration(BuildContext context,{double radius=18})=>BoxDecoration(
+  color:Theme.of(context).cardColor,
+  borderRadius:BorderRadius.circular(radius),
+  border:Border.all(color:borderColor(context)),
+);
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -38,6 +69,26 @@ class ServiceCategory {
   );
 }
 
+class BannerAd {
+  final String id,title,subtitle,placement;
+  final String? imageUrl,targetUrl;
+  final bool imageOnly;
+  const BannerAd({required this.id,required this.title,required this.subtitle,
+    this.imageUrl,this.targetUrl,this.imageOnly=false,this.placement='slider'});
+  factory BannerAd.fromJson(Map<String,dynamic> j)=>BannerAd(
+    id:j['id'].toString(),title:j['title'] as String,
+    subtitle:j['subtitle'] as String? ?? '',imageUrl:j['image_url'] as String?,
+    targetUrl:j['target_url'] as String?,imageOnly:j['image_only']==true,placement:j['placement'] as String? ?? 'slider',
+  );
+  Uri? get target {
+    final u=Uri.tryParse(targetUrl??'');
+    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty?u:null;
+  }
+  Uri? get image {
+    final u=Uri.tryParse(imageUrl??'');
+    return u!=null&&u.scheme=='https'&&u.host.isNotEmpty?u:null;
+  }
+}
 class Technician {
   final String id, categoryId, name, province, area, description, details;
   final String? phone, whatsapp, photo;
@@ -140,31 +191,52 @@ class _KhidmatakState extends State<Khidmatak> {
   void setMode(ThemeMode m) { setState(()=>mode=m); widget.prefs.setString('mode',m.name); }
   ThemeData theme(Brightness b) {
     final dark=b==Brightness.dark;
-    return ThemeData(
-      useMaterial3:true, brightness:b,
-      colorScheme:ColorScheme.fromSeed(seedColor:gold, brightness:b).copyWith(primary:dark?gold:mutedGold),
-      scaffoldBackgroundColor:dark?const Color(0xFF141414):const Color(0xFFF8F9FA),
-      cardColor:dark?const Color(0xFF222222):Colors.white,
+    final primary=dark?gold:mutedGold;
+    final background=dark?night:paper;
+    final surface=dark?darkSurface:Colors.white;
+    final outline=dark?const Color(0xFF343A37):const Color(0xFFE8E5DB);
+    final scheme=ColorScheme.fromSeed(seedColor:gold,brightness:b).copyWith(
+      primary:primary, surface:surface, onSurface:dark?const Color(0xFFF5F4EF):ink,
+      outline: outline, outlineVariant:outline,
+    );
+    final base=ThemeData(useMaterial3:true,brightness:b,colorScheme:scheme);
+    return base.copyWith(
+      scaffoldBackgroundColor:background, cardColor:surface,
+      textTheme:base.textTheme.copyWith(
+        headlineSmall:base.textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.w800,fontSize:23,height:1.35),
+        titleLarge:base.textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,fontSize:20,height:1.35),
+        titleMedium:base.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700,fontSize:16,height:1.4),
+        bodyMedium:base.textTheme.bodyMedium?.copyWith(fontSize:14,height:1.55),
+        bodySmall:base.textTheme.bodySmall?.copyWith(fontSize:12,height:1.45),
+      ),
       filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(
-        backgroundColor:ink, foregroundColor:Colors.white,
-        disabledBackgroundColor:dark?const Color(0xFF333333):const Color(0xFFE9E9E9),
-        disabledForegroundColor:dark?const Color(0xFFAAAAAA):const Color(0xFF777777),
-        minimumSize:const Size(0,44),
+        backgroundColor:dark?gold:ink, foregroundColor:dark?ink:Colors.white,
+        disabledBackgroundColor:dark?const Color(0xFF303633):const Color(0xFFECECE7),
+        disabledForegroundColor:dark?const Color(0xFF9CA39F):const Color(0xFF777B76),
+        padding:const EdgeInsets.symmetric(horizontal:14,vertical:12),
+        minimumSize:const Size(0,46),
         shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
+        textStyle:const TextStyle(fontWeight:FontWeight.w700),
       )),
       outlinedButtonTheme:OutlinedButtonThemeData(style:OutlinedButton.styleFrom(
-        foregroundColor:dark?gold:mutedGold,
-        side:BorderSide(color:dark?const Color(0xFF72613F):const Color(0xFFD8CCB4)),
-        minimumSize:const Size(0,44),
+        foregroundColor:dark?gold:mutedGold, side:BorderSide(color:outline),
+        minimumSize:const Size(0,46),padding:const EdgeInsets.symmetric(horizontal:12,vertical:11),
         shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
+        textStyle:const TextStyle(fontWeight:FontWeight.w700),
       )),
-      appBarTheme:AppBarTheme(backgroundColor:dark?const Color(0xFF141414):const Color(0xFFF8F9FA), centerTitle:true, elevation:0,
-        systemOverlayStyle:dark?SystemUiOverlayStyle.light:SystemUiOverlayStyle.dark),
+      appBarTheme:AppBarTheme(backgroundColor:background,foregroundColor:scheme.onSurface,
+        surfaceTintColor:Colors.transparent,centerTitle:true,elevation:0,toolbarHeight:64,
+        titleTextStyle:TextStyle(color:scheme.onSurface,fontSize:19,fontWeight:FontWeight.w800),
+        systemOverlayStyle:dark?SystemUiOverlayStyle.light.copyWith(statusBarColor:background):
+          SystemUiOverlayStyle.dark.copyWith(statusBarColor:background)),
       inputDecorationTheme:InputDecorationTheme(
-        filled:true, fillColor:dark?const Color(0xFF252525):Colors.white,
-        border:OutlineInputBorder(borderRadius:BorderRadius.circular(14),borderSide:BorderSide.none),
-        contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:13),
+        filled:true, fillColor:surface, isDense:true,
+        border:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:outline)),
+        enabledBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:outline)),
+        focusedBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:primary,width:1.4)),
+        contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:15),
       ),
+      dividerColor:outline,
     );
   }
   @override Widget build(BuildContext context) => MaterialApp(
@@ -212,12 +284,266 @@ class _OnboardingState extends State<Onboarding> {
 }
 class Brand extends StatelessWidget {
   const Brand({super.key});
-  @override Widget build(BuildContext context)=>const Directionality(textDirection:TextDirection.ltr,child:Text.rich(
-    TextSpan(style:TextStyle(fontSize:25,fontWeight:FontWeight.w900,letterSpacing:.5),children:[
-      TextSpan(text:'KHIDMA'),TextSpan(text:'TAK',style:TextStyle(color:mutedGold)),
-    ])));
+  @override Widget build(BuildContext context){
+    return Directionality(textDirection:TextDirection.ltr,child:Row(mainAxisSize:MainAxisSize.min,children:[
+      Container(width:39,height:39,decoration:BoxDecoration(
+        color:ink,borderRadius:BorderRadius.circular(13),border:Border.all(color:gold.withOpacity(.4))),
+        child:const Icon(Icons.home_repair_service_rounded,color:gold,size:23)),
+      const SizedBox(width:9),
+      Flexible(child:Text.rich(TextSpan(style:TextStyle(
+        color:Theme.of(context).colorScheme.onSurface,fontSize:20,fontWeight:FontWeight.w900,letterSpacing:.4),
+        children:[const TextSpan(text:'KHIDMA'),TextSpan(text:'TAK',style:TextStyle(color:Theme.of(context).colorScheme.primary))]),
+        maxLines:1,overflow:TextOverflow.ellipsis)),
+    ]));
+  }
+}
+class ServiceMark extends StatelessWidget {
+  final String code;
+  final double size;
+  const ServiceMark({super.key,required this.code,this.size=49});
+  @override Widget build(BuildContext context){
+    final color=serviceColor(context,code);
+    return Container(width:size,height:size,decoration:BoxDecoration(
+      color:color.withOpacity(Theme.of(context).brightness == Brightness.dark ? .16 : .095),
+      borderRadius:BorderRadius.circular(size*.29)),
+      child:Icon(iconMap[code]??Icons.home_repair_service_outlined,color:color,size:size*.54));
+  }
+}
+class SectionLabel extends StatelessWidget{
+  final String text;
+  final Widget? trailing;
+  const SectionLabel(this.text,{super.key,this.trailing});
+  @override Widget build(BuildContext context)=>Row(children:[
+    Expanded(child:Text(text,style:Theme.of(context).textTheme.titleLarge)),
+    if(trailing!=null)trailing!,
+  ]);
+}
+class TextPanel extends StatelessWidget{
+  final String title,text;
+  final IconData icon;
+  const TextPanel({super.key,required this.title,required this.text,required this.icon});
+  @override Widget build(BuildContext context)=>Container(
+    padding:const EdgeInsets.all(17),decoration:panelDecoration(context),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Row(children:[Icon(icon,color:Theme.of(context).colorScheme.primary,size:21),const SizedBox(width:9),
+        Expanded(child:Text(title,style:Theme.of(context).textTheme.titleMedium))]),
+      const SizedBox(height:9),Text(text,style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+    ]),
+  );
 }
 
+class AdBento extends StatelessWidget {
+  final List<BannerAd> ads;
+  final bool enabled;
+  const AdBento({super.key,required this.ads,required this.enabled});
+  @override Widget build(BuildContext context){
+    if(ads.isEmpty)return const SizedBox.shrink();
+    final slides=ads.where((ad)=>ad.placement=='slider').take(12).toList();
+    final tops=ads.where((ad)=>ad.placement=='top').toList();
+    final bottoms=ads.where((ad)=>ad.placement=='bottom').toList();
+    final top=tops.isEmpty?null:tops.first;
+    final bottom=bottoms.isEmpty?null:bottoms.first;
+    final hasSides=top!=null||bottom!=null;
+    return LayoutBuilder(builder:(context,constraints){
+      final w=constraints.maxWidth;
+      if(slides.isEmpty){
+        return SizedBox(height:(w*.46).clamp(118.0,210.0).toDouble(),child:Row(children:[
+          if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
+          if(top!=null&&bottom!=null)const SizedBox(width:9),
+          if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+        ]));
+      }
+      if(!hasSides){
+        return SizedBox(height:(w/2.25).clamp(130.0,260.0).toDouble(),
+          child:AdCarousel(ads:slides,enabled:enabled));
+      }
+      final height=(w*.91).clamp(250.0,360.0).toDouble();
+      if(w<270||MediaQuery.textScalerOf(context).scale(14)>21){
+        return Column(children:[
+          SizedBox(height:170,child:AdCarousel(ads:slides,enabled:enabled)),
+          const SizedBox(height:9),SizedBox(height:125,child:Row(children:[
+            if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
+            if(top!=null&&bottom!=null)const SizedBox(width:9),
+            if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+          ])),
+        ]);
+      }
+      // Arabic (RTL): the stacked ads are on the right; the carousel is on the left.
+      return SizedBox(height:height,child:Row(textDirection:TextDirection.rtl,children:[
+        Expanded(child:Column(children:[
+          if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
+          if(top!=null&&bottom!=null)const SizedBox(height:9),
+          if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+        ])),
+        const SizedBox(width:9),
+        Expanded(child:AdCarousel(ads:slides,enabled:enabled)),
+      ]));
+    });
+  }
+}
+class AdCarousel extends StatefulWidget {
+  final List<BannerAd> ads;
+  final bool enabled;
+  const AdCarousel({super.key,required this.ads,required this.enabled});
+  @override State<AdCarousel> createState()=>_AdCarouselState();
+}
+class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
+  late final PageController controller;
+  Timer? timer;
+  int current=0;
+  bool touching=false;
+  bool userPaused=false;
+  bool resumed=true;
+  bool reducedMotion=false;
+  @override void initState(){
+    super.initState();
+    controller=PageController(initialPage:widget.ads.length>1?widget.ads.length*1000:0);
+    WidgetsBinding.instance.addObserver(this);
+    resumed=WidgetsBinding.instance.lifecycleState==null||
+      WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+  }
+  @override void didChangeDependencies(){
+    super.didChangeDependencies();
+    reducedMotion=MediaQuery.of(context).disableAnimations;
+    restart();
+  }
+  @override void didUpdateWidget(covariant AdCarousel oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(oldWidget.enabled!=widget.enabled)restart();
+  }
+  @override void didChangeAppLifecycleState(AppLifecycleState state){
+    resumed=state==AppLifecycleState.resumed;restart();
+  }
+  void restart(){
+    timer?.cancel();timer=null;
+    if(!widget.enabled||!resumed||touching||userPaused||reducedMotion||widget.ads.length<2)return;
+    timer=Timer.periodic(const Duration(seconds:5),(_){
+      if(!mounted||!controller.hasClients)return;
+      final page=controller.page?.round()??controller.initialPage;
+      controller.animateToPage(page+1,duration:const Duration(milliseconds:500),curve:Curves.easeInOutCubic);
+    });
+  }
+  @override void dispose(){timer?.cancel();controller.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override Widget build(BuildContext context){
+    if(widget.ads.isEmpty)return const SizedBox.shrink();
+    final many=widget.ads.length>1;
+    return ClipRRect(borderRadius:BorderRadius.circular(19),child:Listener(
+      onPointerDown:(_){touching=true;restart();},
+      onPointerUp:(_){touching=false;restart();},
+      onPointerCancel:(_){touching=false;restart();},
+      child:Stack(fit:StackFit.expand,children:[
+        PageView.builder(
+          controller:controller,itemCount:many?null:1,
+          physics:many?const PageScrollPhysics():const NeverScrollableScrollPhysics(),
+          onPageChanged:(i)=>setState(()=>current=i%widget.ads.length),
+          itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],isSlider:true,hasIndicators:many),
+        ),
+        if(many&&!reducedMotion)
+          Positioned(top:8,left:8,child:Material(color:Colors.black54,shape:const CircleBorder(),
+            child:IconButton(
+              tooltip:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
+              visualDensity:VisualDensity.compact,padding:const EdgeInsets.all(7),
+              constraints:const BoxConstraints(minHeight:34,minWidth:34),
+              icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:Colors.white,size:20),
+              onPressed:(){setState(()=>userPaused=!userPaused);restart();},
+            ))),
+        if(many)
+          Positioned(bottom:9,left:8,right:8,child:Center(child:Container(
+            padding:const EdgeInsets.symmetric(horizontal:7,vertical:6),
+            decoration:BoxDecoration(color:Colors.black45,borderRadius:BorderRadius.circular(24)),
+            child:Wrap(alignment:WrapAlignment.center,spacing:4,runSpacing:4,children:[
+              for(var i=0;i<widget.ads.length;i++)
+                AnimatedContainer(duration:const Duration(milliseconds:180),width:i==current?13:5,height:5,
+                  decoration:BoxDecoration(color:i==current?gold:Colors.white54,borderRadius:BorderRadius.circular(8))),
+            ]),
+          ))),
+      ]),
+    ));
+  }
+}
+class AdTile extends StatelessWidget {
+  final BannerAd ad;
+  final bool golden,isSlider,hasIndicators;
+  const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false,this.hasIndicators=false});
+  Future<void> open(BuildContext context) async{
+    final target=ad.target;if(target==null)return;
+    try{
+      if(!await launchUrl(target,mode:LaunchMode.externalApplication))throw Exception();
+    }catch(_){
+      if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر فتح رابط الإعلان')));
+    }
+  }
+  Widget label(BuildContext context,{required bool withPhoto}){
+    final light=golden&&!withPhoto;
+    final color=light?ink:Colors.white;
+    final subColor=light?const Color(0xFF42391E):const Color(0xFFECE6D4);
+    return LayoutBuilder(builder:(context,c){
+      final small=!isSlider;
+      return Align(alignment:isSlider?AlignmentDirectional.bottomStart:AlignmentDirectional.topStart,
+        child:Padding(
+          padding:EdgeInsetsDirectional.fromSTEB(11,isSlider?36:10,11,hasIndicators?34:12),
+          child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
+            if(isSlider)
+              Container(padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
+                decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(7)),
+                child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10,fontWeight:FontWeight.w600))),
+            if(isSlider)const SizedBox(height:6),
+            Text(ad.title,maxLines:2,overflow:TextOverflow.ellipsis,
+              style:TextStyle(color:color,fontSize:small?15:19,fontWeight:FontWeight.w900,height:1.25)),
+            if(ad.subtitle.isNotEmpty&&c.maxHeight>=114&&MediaQuery.textScalerOf(context).scale(14)<20)...[
+              const SizedBox(height:5),
+              Text(ad.subtitle,maxLines:small?2:3,overflow:TextOverflow.ellipsis,
+                style:TextStyle(color:subColor,fontSize:small?10.5:12,fontWeight:FontWeight.w500,height:1.3)),
+            ],
+          ]),
+        ),
+      );
+    });
+  }
+  @override Widget build(BuildContext context){
+    final image=ad.image;
+    final target=ad.target;
+    final pictureOnly=ad.imageOnly&&image!=null;
+    final fillColor=golden?gold:ink;
+    final background=Container(
+      decoration:BoxDecoration(gradient:LinearGradient(
+        begin:Alignment.topRight,end:Alignment.bottomLeft,
+        colors:golden?[const Color(0xFFE8CB8D),const Color(0xFFD2AC60)]:
+          [const Color(0xFF232D2B),const Color(0xFF141918)])),
+      child:Align(alignment:isSlider?Alignment.topCenter:Alignment.bottomLeft,
+        child:Padding(padding:const EdgeInsets.all(8),
+          child:Icon(Icons.campaign_outlined,size:isSlider?76:52,color:golden?ink.withOpacity(.18):gold.withOpacity(.22)))),
+    );
+    return Semantics(label:'إعلان: ${ad.title}',button:target!=null,
+      child:Material(color:fillColor,borderRadius:BorderRadius.circular(19),clipBehavior:Clip.antiAlias,
+        child:InkWell(onTap:target==null?null:()=>open(context),child:Stack(fit:StackFit.expand,children:[
+          background,
+          if(image!=null)
+            Image.network(image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
+              errorBuilder:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)])),
+          if(!pictureOnly)...[
+            if(image!=null)DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(
+              begin:isSlider?Alignment.bottomCenter:Alignment.topCenter,
+              end:isSlider?Alignment.topCenter:Alignment.bottomCenter,
+              colors:const [Color(0xE5101514),Color(0x70101514),Color(0x00101514)],stops:const [0,.55,1]))),
+            label(context,withPhoto:image!=null),
+          ]else
+            PositionedDirectional(top:8,start:8,child:Container(
+              padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
+              decoration:BoxDecoration(color:Colors.black45,borderRadius:BorderRadius.circular(7)),
+              child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10)))),
+          if(!isSlider&&!pictureOnly)
+            PositionedDirectional(bottom:7,end:9,child:Text('إعلان',style:TextStyle(
+              color:image==null&&golden?ink.withOpacity(.7):Colors.white70,fontSize:9,fontWeight:FontWeight.w600))),
+          if(target!=null)
+            PositionedDirectional(bottom:hasIndicators?34:8,end:8,child:Container(width:25,height:25,
+              decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(8)),
+              child:const Icon(Icons.open_in_new_rounded,color:Colors.white,size:13))),
+        ])),
+      ),
+    );
+  }
+}
 class Home extends StatefulWidget {
   final SharedPreferences prefs;
   final ThemeMode mode;
@@ -232,6 +558,8 @@ class _HomeState extends State<Home> {
   late Set<String> favorites;
   List<ServiceCategory> categories=[];
   List<Technician> technicians=[];
+  List<BannerAd> ads=[];
+  int adRequest=0;
   bool loading=true;
   String? error;
   bool get demo=>!Directory.configured;
@@ -243,8 +571,26 @@ class _HomeState extends State<Home> {
     load();
   }
   @override void dispose(){search.dispose();super.dispose();}
+  Future<void> loadAds() async {
+    final request=++adRequest;
+    if(demo)return;
+    try{
+      final rows=await Directory.getRows('ads',{
+        'select':'id,title,subtitle,image_url,target_url,image_only,placement',
+        'active':'eq.true','order':'sort_order.asc,id.asc','limit':'60',
+      });
+      if(mounted && request==adRequest){
+        setState(()=>ads=rows.map(BannerAd.fromJson).toList());
+      }
+    }catch(e){
+      // Ads are optional; unavailable ads never interrupt the directory.
+      if(mounted && request==adRequest)setState(()=>ads=[]);
+      debugPrint('KHIDMATAK: ads unavailable');
+    }
+  }
   Future<void> load() async {
     setState((){loading=true;error=null;});
+    unawaited(loadAds());
     try{
       List<ServiceCategory> c;List<Technician> t;
       if(demo){c=demoCategories;t=demoTechnicians;}
@@ -315,56 +661,126 @@ class _HomeState extends State<Home> {
       initialProvince:province,initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
       onFilters:(p,a){setState((){province=p;area=a;});saveFilters();})));
   }
-  Widget categoriesGrid()=>LayoutBuilder(builder:(context,box){
-    final cross=box.maxWidth>=760?5:box.maxWidth>=510?4:3;
-    return GridView.builder(physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:categories.length,
-      gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:10,mainAxisSpacing:10,mainAxisExtent:116),
+  Widget locationPanel()=>Material(
+    color:ink,borderRadius:BorderRadius.circular(20),clipBehavior:Clip.antiAlias,
+    child:InkWell(onTap:filterSheet,child:Container(
+      decoration:BoxDecoration(
+        gradient:const LinearGradient(colors:[Color(0xFF212725),Color(0xFF171B1B)]),
+        borderRadius:BorderRadius.circular(20),border:Border.all(color:gold.withOpacity(.24))),
+      padding:const EdgeInsets.symmetric(vertical:15,horizontal:16),
+      child:Row(children:[
+        Container(width:42,height:42,decoration:BoxDecoration(color:gold.withOpacity(.14),borderRadius:BorderRadius.circular(13)),
+          child:const Icon(Icons.location_on_outlined,color:gold,size:25)),
+        const SizedBox(width:12),
+        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          const Text('منطقة الخدمة',style:TextStyle(color:Color(0xFFC3C8C4),fontSize:12,fontWeight:FontWeight.w500)),
+          const SizedBox(height:3),
+          Text([if(province!=allCities)province,area].join(' • '),maxLines:1,overflow:TextOverflow.ellipsis,
+            style:const TextStyle(color:Colors.white,fontSize:15,fontWeight:FontWeight.w700)),
+        ])),
+        const Icon(Icons.keyboard_arrow_down_rounded,color:gold,size:23),
+      ]),
+    )),
+  );
+  Widget categoriesGrid([List<ServiceCategory>? items])=>LayoutBuilder(builder:(context,box){
+    final list=items??categories;
+    final scale=MediaQuery.textScalerOf(context).scale(12);
+    final cross=box.maxWidth>=760?5:box.maxWidth>=510?4:box.maxWidth<310||scale>16?2:3;
+    return GridView.builder(
+      padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length,
+      gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:9,mainAxisSpacing:9,
+        mainAxisExtent:scale>16?123:111),
       itemBuilder:(context,i){
-        final c=categories[i];
-        return Material(color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(18),clipBehavior:Clip.antiAlias,
-          child:InkWell(onTap:()=>openCategory(c),child:Container(padding:const EdgeInsets.all(8),decoration:BoxDecoration(
-            border:Border.all(color:Theme.of(context).dividerColor.withOpacity(.13)),borderRadius:BorderRadius.circular(18)),
+        final c=list[i];
+        return Material(
+          color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
+          child:InkWell(onTap:()=>openCategory(c),child:Container(
+            padding:const EdgeInsets.symmetric(horizontal:5,vertical:9),
+            decoration:BoxDecoration(border:Border.all(color:borderColor(context)),borderRadius:BorderRadius.circular(17)),
             child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-              Container(width:50,height:50,decoration:BoxDecoration(color:gold.withOpacity(.18),borderRadius:BorderRadius.circular(15)),
-                child:Icon(iconMap[c.icon]??Icons.home_repair_service_outlined,color:Theme.of(context).colorScheme.primary,size:29)),
-              const SizedBox(height:9),Text(c.name,textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,style:const TextStyle(fontWeight:FontWeight.w600,fontSize:12)),
-            ]))));
-      });
+              ServiceMark(code:c.icon,size:46),
+              const SizedBox(height:9),
+              Text(c.name,textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
+                style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w700,fontSize:12.5,height:1.3)),
+            ]),
+          )),
+        );
+      },
+    );
   });
-  Widget homePage()=>ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
-    if(demo)const DemoNotice(),
-    regionButton(),const SizedBox(height:12),
-    TextField(controller:search,onChanged:(s)=>setState(()=>query=s),decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
-      prefixIcon:const Icon(Icons.search_rounded),suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState(()=>query='');},icon:const Icon(Icons.close)))),
-    const SizedBox(height:22),
-    if(query.trim().isEmpty)...[
-      Text('الخدمات المنزلية',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.bold)),
-      const SizedBox(height:12),categoriesGrid(),
-    ]else...[
-      Text('نتائج البحث',style:Theme.of(context).textTheme.titleLarge),
-      const SizedBox(height:10),
-      if(!technicians.any((t)=>inRegion(t)&&matches(t)))const EmptyState(text:'لا توجد نتائج مطابقة'),
-      ...technicians.where((t)=>inRegion(t)&&matches(t)).map(techCard),
-    ]
-  ]);
-  Widget servicesPage()=>ListView(padding:const EdgeInsets.all(16),children:[
-    regionButton(),const SizedBox(height:18),categoriesGrid(),
-  ]);
+  List<ServiceCategory> get matchingCategories=>categories.where((c)=>'${c.name} ${c.description}'.toLowerCase().contains(query.trim().toLowerCase())).toList();
+  Widget homePage()=>RefreshIndicator(onRefresh:load,child:ListView(
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,5,16,24),
+    children:[
+      if(demo)const DemoNotice(),
+      if(ads.isNotEmpty && query.trim().isEmpty)...[
+        AdBento(key:ValueKey(ads.map((a)=>'${a.id}:${a.placement}').join(',')),ads:ads,enabled:tab==0),
+        const SizedBox(height:12),
+      ],
+      locationPanel(),
+      const SizedBox(height:12),
+      TextField(controller:search,onChanged:(s)=>setState(()=>query=s),
+        decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+          suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState(()=>query='');},icon:const Icon(Icons.close)))),
+      const SizedBox(height:23),
+      if(query.trim().isEmpty)...[
+        const SectionLabel('الخدمات المنزلية'),const SizedBox(height:12),categoriesGrid(),
+      ]else...[
+        const SectionLabel('نتائج البحث'),const SizedBox(height:12),
+        if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
+        if(matchingCategories.isEmpty&&!technicians.any((t)=>inRegion(t)&&matches(t)))const EmptyState(text:'لا توجد نتائج مطابقة'),
+        ...technicians.where((t)=>inRegion(t)&&matches(t)).map(techCard),
+      ],
+    ],
+  ));
+  Widget servicesPage()=>RefreshIndicator(onRefresh:load,child:ListView(
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+      locationPanel(),const SizedBox(height:20),categoriesGrid(),
+    ],
+  ));
   Widget favoritesPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     if(!technicians.any((t)=>favorites.contains(t.id)))const EmptyState(text:'لم تحفظ أي فني بعد. اضغط على القلب لحفظ الفني.'),
     ...technicians.where((t)=>favorites.contains(t.id)).map(techCard),
   ]);
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
-    Text('المظهر',style:Theme.of(context).textTheme.titleMedium),
-    for(final m in ThemeMode.values)RadioListTile<ThemeMode>(value:m,groupValue:widget.mode,onChanged:(x){if(x!=null)widget.onMode(x);},
-      title:Text({ThemeMode.system:'حسب إعدادات الهاتف',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!)),
-    const Divider(),ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),subtitle:Text('$province / $area'),onTap:filterSheet),
-    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة التشخيصية الرابعة')),
-    ListTile(leading:const Icon(Icons.refresh),title:const Text('تحديث البيانات'),onTap:load),
+    Container(padding:const EdgeInsets.all(15),decoration:panelDecoration(context),child:Column(
+      crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text('المظهر',style:Theme.of(context).textTheme.titleMedium),
+        const SizedBox(height:12),
+        Row(children:[
+          for(final m in ThemeMode.values)
+            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:3),child:Material(
+              color:m==widget.mode?gold.withOpacity(.18):Colors.transparent,
+              borderRadius:BorderRadius.circular(12),clipBehavior:Clip.antiAlias,
+              child:InkWell(onTap:()=>widget.onMode(m),child:Container(
+                padding:const EdgeInsets.symmetric(vertical:13,horizontal:3),
+                decoration:BoxDecoration(borderRadius:BorderRadius.circular(12),border:Border.all(
+                  color:m==widget.mode?Theme.of(context).colorScheme.primary:borderColor(context))),
+                child:Column(children:[
+                  Icon({ThemeMode.system:Icons.smartphone_rounded,ThemeMode.light:Icons.light_mode_outlined,ThemeMode.dark:Icons.dark_mode_outlined}[m],
+                    color:Theme.of(context).colorScheme.primary,size:24),const SizedBox(height:5),
+                  Text({ThemeMode.system:'تلقائي',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!,style:const TextStyle(fontSize:12)),
+                ]),
+              )),
+            ))),
+        ]),
+      ],
+    )),
+    const SizedBox(height:12),
+    Container(decoration:panelDecoration(context),child:Column(children:[
+      ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),
+        subtitle:Text([if(province!=allCities)province,area].join(' • ')),trailing:const Icon(Icons.chevron_left_rounded),onTap:filterSheet),
+      const Divider(height:1,indent:15,endIndent:15),
+      ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
+    ])),
+    const SizedBox(height:12),
+    Container(decoration:panelDecoration(context),child:const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
-      IconButton(tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded)),
+    appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
+      if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
+        tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded))),
     ]),
     body:loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
@@ -378,9 +794,9 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار التشخيصي 4',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
-    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(18,6,18,12),child:CircleNav(index:tab,onSelect:selectTab))),
+    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );
 }
 
@@ -391,19 +807,19 @@ class CircleNav extends StatelessWidget {
   static const icons=[Icons.home_rounded,Icons.grid_view_rounded,Icons.favorite_border_rounded,Icons.settings_outlined];
   static const labels=['الرئيسية','الخدمات','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context)=>Container(
-    height:68,padding:const EdgeInsets.symmetric(horizontal:8),
-    decoration:BoxDecoration(color:ink,borderRadius:BorderRadius.circular(40),
-      boxShadow:[BoxShadow(color:Colors.black.withOpacity(.15),blurRadius:18,offset:const Offset(0,5))]),
+    height:62,padding:const EdgeInsets.symmetric(horizontal:10),
+    decoration:BoxDecoration(color:ink,borderRadius:BorderRadius.circular(40),border:Border.all(color:gold.withOpacity(.10)),
+      boxShadow:[BoxShadow(color:Colors.black.withOpacity(.13),blurRadius:20,offset:const Offset(0,6))]),
     child:LayoutBuilder(builder:(context,c){
       final slot=c.maxWidth/4;
-      final diameter=slot<58?slot-4:56.0;
+      final diameter=slot<52?slot-4:50.0;
       return Stack(alignment:Alignment.center,children:[
-        AnimatedPositionedDirectional(duration:const Duration(milliseconds:300),curve:Curves.easeInOutCubic,
-          start:slot*index+(slot-diameter)/2,top:(68-diameter)/2,width:diameter,height:diameter,
+        AnimatedPositioned(duration:const Duration(milliseconds:300),curve:Curves.easeInOutCubic,
+          left:slot*index+(slot-diameter)/2,top:(60-diameter)/2,width:diameter,height:diameter,
           child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
-        Row(children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
+        Row(textDirection:TextDirection.ltr,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
           child:Tooltip(message:labels[i],child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-            child:SizedBox(height:68,child:Icon(icons[i],size:25,color:i==index?ink:Colors.white70)))))))),
+            child:SizedBox(height:60,child:Icon(icons[i],size:24,color:i==index?ink:Colors.white70)))))))),
       ]);
     }),
   );
@@ -430,8 +846,12 @@ class _CategoryPageState extends State<CategoryPage>{
   @override Widget build(BuildContext context){
     final results=all.where((t)=>(province==allCities||t.province==province)&&(area==allAreas||t.area==area)&&'${t.name} ${t.description}'.contains(query.trim())).toList();
     return Scaffold(appBar:AppBar(title:Text(widget.category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
-      if(widget.category.description.isNotEmpty)Text(widget.category.description,style:Theme.of(context).textTheme.bodyLarge),
-      const SizedBox(height:12),
+      Container(padding:const EdgeInsets.all(13),decoration:panelDecoration(context),child:Row(children:[
+        ServiceMark(code:widget.category.icon,size:52),const SizedBox(width:12),
+        Expanded(child:Text(widget.category.description.isEmpty?widget.category.name:widget.category.description,
+          style:Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight:FontWeight.w600))),
+      ])),
+      const SizedBox(height:16),
       LayoutBuilder(builder:(context,constraints){
         final provinceField=DropdownButtonFormField<String>(
           value:province,isExpanded:true,
@@ -454,12 +874,11 @@ class _CategoryPageState extends State<CategoryPage>{
       }),
       const SizedBox(height:8),
       TextField(onChanged:(s)=>setState(()=>query=s),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'ابحث عن فني')),
-      const SizedBox(height:14),Row(children:[
-        Expanded(child:Text('الفنيون المتوفرون',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700))),
-        Container(padding:const EdgeInsets.symmetric(horizontal:10,vertical:5),
-          decoration:BoxDecoration(color:gold.withOpacity(.18),borderRadius:BorderRadius.circular(12)),
-          child:Text('${results.length}',style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.bold))),
-      ]),
+      const SizedBox(height:20),SectionLabel('الفنيون المتوفرون',trailing:Container(
+        padding:const EdgeInsets.symmetric(horizontal:11,vertical:5),
+        decoration:BoxDecoration(color:gold.withOpacity(.18),borderRadius:BorderRadius.circular(10)),
+        child:Text('${results.length} فني',style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.w700,fontSize:12)))),
+
       const SizedBox(height:10),
       if(results.isEmpty)const EmptyState(text:'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
       ...results.map((t)=>TechnicianCard(tech:t,category:widget.category.name,saved:widget.favorites.contains(t.id),
@@ -489,12 +908,14 @@ class EmptyState extends StatelessWidget {
 }
 class Avatar extends StatelessWidget {
   final Technician tech;
-  const Avatar({super.key,required this.tech});
+  final double size;
+  const Avatar({super.key,required this.tech,this.size=58});
   @override Widget build(BuildContext context){
-    final fallback=Container(width:64,height:64,color:gold.withOpacity(.16),child:Icon(Icons.person_outline_rounded,size:34,color:Theme.of(context).colorScheme.primary));
+    final fallback=Container(width:size,height:size,color:gold.withOpacity(.16),
+      child:Icon(Icons.person_outline_rounded,size:size*.53,color:Theme.of(context).colorScheme.primary));
     final photo=tech.photo;
-    return ClipRRect(borderRadius:BorderRadius.circular(16),child:photo==null||photo.isEmpty?fallback:
-      Image.network(photo,width:64,height:64,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
+    return ClipRRect(borderRadius:BorderRadius.circular(size*.30),child:photo==null||photo.isEmpty?fallback:
+      Image.network(photo,width:size,height:size,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
   }
 }
 class TechnicianCard extends StatelessWidget {
@@ -503,29 +924,57 @@ class TechnicianCard extends StatelessWidget {
   final bool saved;
   final VoidCallback onFavorite,onDetail;
   const TechnicianCard({super.key,required this.tech,required this.category,required this.saved,required this.onFavorite,required this.onDetail});
-  @override Widget build(BuildContext context)=>Card(
-    margin:const EdgeInsets.only(bottom:10),elevation:0,
-    color:Theme.of(context).cardColor,surfaceTintColor:Colors.transparent,
-    shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),side:BorderSide(color:Theme.of(context).dividerColor.withOpacity(.15))),
-    child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-      Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Avatar(tech:tech),const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text(tech.name,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.bold)),
-          Text(category,style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.w500)),
-          const SizedBox(height:4),Row(children:[const Icon(Icons.location_on_outlined,size:15),const SizedBox(width:3),Expanded(child:Text('${tech.province} - ${tech.area}',style:Theme.of(context).textTheme.bodySmall))]),
-        ])),
-        IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,color:Theme.of(context).colorScheme.primary)),
+  @override Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    final hasPhone=tech.phone?.isNotEmpty==true;
+    final hasWhatsapp=tech.whatsapp?.isNotEmpty==true;
+    return Container(
+      margin:const EdgeInsets.only(bottom:12),
+      padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:19),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+          PressableAvatar(tech:tech,onTap:onDetail),const SizedBox(width:12),
+          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text(tech.name,style:theme.textTheme.titleMedium,maxLines:2,overflow:TextOverflow.ellipsis),
+            const SizedBox(height:2),
+            Text(category,style:TextStyle(color:theme.colorScheme.primary,fontSize:12,fontWeight:FontWeight.w600)),
+            const SizedBox(height:6),
+            Row(children:[Icon(Icons.location_on_outlined,color:subtleText(context),size:15),
+              const SizedBox(width:4),Expanded(child:Text('${tech.province} • ${tech.area}',style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context)),maxLines:1,overflow:TextOverflow.ellipsis))]),
+          ])),
+          Material(color:theme.scaffoldBackgroundColor,shape:const CircleBorder(),
+            child:IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,
+              icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,
+                size:22,color:saved?const Color(0xFFBF605A):subtleText(context)))),
+        ]),
+        if(tech.description.isNotEmpty)...[
+          const SizedBox(height:12),
+          Text(tech.description,maxLines:2,overflow:TextOverflow.ellipsis,style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        ],
+        if(tech.demo)Padding(padding:const EdgeInsets.only(top:4),child:Text('بيانات تجريبية',style:theme.textTheme.labelSmall)),
+        const SizedBox(height:12),Divider(height:1,color:borderColor(context)),const SizedBox(height:11),
+        Row(children:[
+          Expanded(child:OutlinedButton(onPressed:onDetail,child:const Text('عرض التفاصيل',maxLines:1,overflow:TextOverflow.ellipsis))),
+          const SizedBox(width:7),
+          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,tech.phone!,false):null,
+            icon:const Icon(Icons.call_rounded,size:17),label:const Text('اتصال',maxLines:1))),
+          if(hasWhatsapp)...[
+            const SizedBox(width:7),
+            SizedBox(width:46,height:46,child:Tooltip(message:'واتساب',child:FilledButton(
+              style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white,padding:EdgeInsets.zero),
+              onPressed:()=>contact(context,tech.whatsapp!,true),child:const Icon(Icons.chat_outlined,size:21)))),
+          ],
+        ]),
       ]),
-      const SizedBox(height:10),Text(tech.description,maxLines:2,overflow:TextOverflow.ellipsis),
-      if(tech.demo)Padding(padding:const EdgeInsets.only(top:3),child:Text('بيانات تجريبية',style:Theme.of(context).textTheme.labelSmall)),
-      const Divider(height:18),
-      Row(children:[
-        Expanded(child:OutlinedButton(onPressed:onDetail,child:const Text('التفاصيل'))),
-        const SizedBox(width:8),Expanded(child:FilledButton.icon(onPressed:tech.phone==null||tech.phone!.isEmpty?null:()=>contact(context,tech.phone!,false),
-          icon:const Icon(Icons.call_rounded,size:17),label:const Text('اتصال'))),
-      ]),
-    ])),
-  );
+    );
+  }
+}
+class PressableAvatar extends StatelessWidget{
+  final Technician tech;
+  final VoidCallback onTap;
+  const PressableAvatar({super.key,required this.tech,required this.onTap});
+  @override Widget build(BuildContext context)=>Semantics(button:true,label:'عرض تفاصيل الفني',
+    child:GestureDetector(onTap:onTap,child:Avatar(tech:tech)));
 }
 Future<void> contact(BuildContext context,String raw,bool whatsapp) async {
   final digits=raw.replaceAll(RegExp(r'[^0-9+]'),'');
@@ -562,42 +1011,72 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
   @override Widget build(BuildContext context){
     final t=widget.tech;
     final wa=t.whatsapp;
-    return Scaffold(appBar:AppBar(title:const Text('تفاصيل الفني'),actions:[
-      IconButton(tooltip:'المفضلة',onPressed:(){widget.onFavorite();setState((){});},icon:Icon(widget.isFavorite()?Icons.favorite:Icons.favorite_border)),
-      Builder(builder:(buttonContext)=>IconButton(tooltip:'مشاركة',onPressed:(){final box=buttonContext.findRenderObject() as RenderBox?; Share.share('KHIDMATAK\n${t.name}\n${widget.category}\n${t.province} - ${t.area}\n${t.description}${t.phone==null?'':'\n${t.phone}'}',sharePositionOrigin:box==null?null:box.localToGlobal(Offset.zero)&box.size);},icon:const Icon(Icons.share_outlined))),
-    ]),body:ListView(padding:const EdgeInsets.all(20),children:[
-      if(t.demo)const DemoNotice(),
-      Center(child:Avatar(tech:t)),const SizedBox(height:15),
-      Text(t.name,textAlign:TextAlign.center,style:Theme.of(context).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.bold)),
-      Text(widget.category,textAlign:TextAlign.center,style:TextStyle(color:Theme.of(context).colorScheme.primary)),
-      const SizedBox(height:8),Text('${t.province} - ${t.area}',textAlign:TextAlign.center),
-      const SizedBox(height:24),const Text('نبذة عن العمل',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:8),Text(t.description),
-      const Divider(height:32),const Text('تفاصيل العمل',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:8),Text(t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details),
-      const Divider(height:32),
-      Container(padding:const EdgeInsets.all(16),
-        decoration:BoxDecoration(color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(16),
-          border:Border.all(color:Theme.of(context).dividerColor.withOpacity(.15))),
-        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-          const Text('رقم الفني',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
-          const SizedBox(height:10),
-          if(t.phone?.isNotEmpty==true)
-            Row(children:[
-              Expanded(child:Directionality(textDirection:TextDirection.ltr,child:SelectableText(t.phone!,textAlign:TextAlign.center,
-                style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w700)))),
-              IconButton(tooltip:'نسخ الرقم',icon:const Icon(Icons.copy_rounded,size:19),onPressed:() async {
-                await Clipboard.setData(ClipboardData(text:t.phone!));
-                if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الرقم')));
-              }),
-            ])
-          else Text('رقم الهاتف غير متوفر',style:Theme.of(context).textTheme.bodyMedium,textAlign:TextAlign.center),
-          const SizedBox(height:14),
-          FilledButton.icon(onPressed:t.phone==null||t.phone!.isEmpty?null:()=>contact(context,t.phone!,false),
-            icon:const Icon(Icons.phone),label:const Text('اتصال الآن')),
-          const SizedBox(height:8),
-          FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white),
-            onPressed:wa==null||wa.isEmpty?null:()=>contact(context,wa,true),icon:const Icon(Icons.chat_outlined),label:const Text('واتساب')),
-        ])),
-      TextButton.icon(onPressed:t.demo||!Directory.configured?null:report,icon:const Icon(Icons.flag_outlined),label:const Text('الإبلاغ عن معلومات خاطئة')),
-    ]));
+    final hasPhone=t.phone?.isNotEmpty==true;
+    final hasWa=wa?.isNotEmpty==true;
+    return Scaffold(
+      appBar:AppBar(title:const Text('تفاصيل الفني'),actions:[
+        IconButton(tooltip:'المفضلة',onPressed:(){widget.onFavorite();setState((){});},
+          icon:Icon(widget.isFavorite()?Icons.favorite_rounded:Icons.favorite_border_rounded,
+            color:widget.isFavorite()?const Color(0xFFBF605A):null)),
+        Builder(builder:(buttonContext)=>IconButton(tooltip:'مشاركة',onPressed:(){
+          final box=buttonContext.findRenderObject() as RenderBox?;
+          Share.share('KHIDMATAK\n${t.name}\n${widget.category}\n${t.province} - ${t.area}\n${t.description}${t.phone==null?'':'\n${t.phone}'}',
+            sharePositionOrigin:box==null?null:box.localToGlobal(Offset.zero)&box.size);
+        },icon:const Icon(Icons.share_outlined))),
+      ]),
+      body:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
+        if(t.demo)const DemoNotice(),
+        Container(padding:const EdgeInsets.symmetric(horizontal:16,vertical:22),
+          decoration:BoxDecoration(color:ink,borderRadius:BorderRadius.circular(22),border:Border.all(color:gold.withOpacity(.25))),
+          child:Column(children:[
+            Container(padding:const EdgeInsets.all(3),decoration:BoxDecoration(border:Border.all(color:gold.withOpacity(.75)),
+              borderRadius:BorderRadius.circular(26)),child:Avatar(tech:t,size:77)),
+            const SizedBox(height:11),Text(t.name,textAlign:TextAlign.center,style:const TextStyle(color:Colors.white,fontSize:22,fontWeight:FontWeight.w800)),
+            const SizedBox(height:5),Text(widget.category,textAlign:TextAlign.center,style:const TextStyle(color:gold,fontSize:14,fontWeight:FontWeight.w600)),
+            const SizedBox(height:12),Container(padding:const EdgeInsets.symmetric(horizontal:12,vertical:5),
+              decoration:BoxDecoration(color:Colors.white.withOpacity(.08),borderRadius:BorderRadius.circular(20)),
+              child:Row(mainAxisSize:MainAxisSize.min,children:[const Icon(Icons.location_on_outlined,color:gold,size:16),const SizedBox(width:5),
+                Flexible(child:Text('${t.province} • ${t.area}',style:const TextStyle(color:Colors.white70,fontSize:12)))])),
+          ]),
+        ),
+        const SizedBox(height:12),
+        TextPanel(title:'نبذة عن العمل',text:t.description.isEmpty?'لا توجد نبذة.':t.description,icon:Icons.info_outline_rounded),
+        const SizedBox(height:12),
+        TextPanel(title:'تفاصيل العمل',text:t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details,icon:Icons.assignment_outlined),
+        const SizedBox(height:12),
+        Container(padding:const EdgeInsets.all(16),decoration:panelDecoration(context),
+          child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Row(children:[Icon(Icons.phone_outlined,color:Theme.of(context).colorScheme.primary,size:20),
+              const SizedBox(width:8),Text('رقم الفني',style:Theme.of(context).textTheme.titleMedium)]),
+            const SizedBox(height:10),
+            if(hasPhone)
+              Row(children:[
+                Expanded(child:Directionality(textDirection:TextDirection.ltr,child:SelectableText(t.phone!,textAlign:TextAlign.center,
+                  style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w700)))),
+                IconButton(tooltip:'نسخ الرقم',icon:const Icon(Icons.copy_rounded,size:19),onPressed:() async{
+                  await Clipboard.setData(ClipboardData(text:t.phone!));
+                  if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الرقم')));
+                }),
+              ])
+            else Text('رقم الهاتف غير متوفر',style:TextStyle(color:subtleText(context))),
+          ]),
+        ),
+        const SizedBox(height:6),
+        TextButton.icon(onPressed:t.demo||!Directory.configured?null:report,
+          icon:const Icon(Icons.flag_outlined,size:17),label:const Text('الإبلاغ عن معلومات خاطئة')),
+      ]),
+      bottomNavigationBar:SafeArea(top:false,child:Container(
+        padding:const EdgeInsets.fromLTRB(16,10,16,12),decoration:BoxDecoration(
+          color:Theme.of(context).cardColor,border:Border(top:BorderSide(color:borderColor(context)))),
+        child:Row(children:[
+          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,t.phone!,false):null,
+            icon:const Icon(Icons.call_rounded,size:19),label:const Text('اتصال الآن'))),
+          const SizedBox(width:9),
+          Expanded(child:FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white),
+            onPressed:hasWa?()=>contact(context,wa!,true):null,icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب'))),
+        ]),
+      )),
+    );
   }
 }
+
