@@ -971,15 +971,33 @@ class _HomeState extends State<Home> {
       ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
     ])),
     const SizedBox(height:12),
+    Container(decoration:panelDecoration(context),child:Column(children:[
+      ListTile(leading:Icon(Icons.privacy_tip_outlined,color:accentColor(context)),
+        title:const Text('سياسة الخصوصية'),
+        subtitle:const Text('البيانات وحماية الخصوصية'),
+        trailing:const Icon(Icons.chevron_left_rounded),
+        onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+          builder:(_)=>const PolicyPage(privacy:true)))),
+      const Divider(height:1,indent:15,endIndent:15),
+      ListTile(leading:Icon(Icons.description_outlined,color:accentColor(context)),
+        title:const Text('شروط الاستخدام'),
+        subtitle:const Text('حقوق ومسؤوليات مستخدمي خدماتك'),
+        trailing:const Icon(Icons.chevron_left_rounded),
+        onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+          builder:(_)=>const PolicyPage(privacy:false)))),
+    ])),
+    const SizedBox(height:12),
     Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.4'))),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.5'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
         tooltip:'تحديث البيانات',onPressed:load,icon:const Icon(Icons.refresh_rounded))),
     ]),
-    body:loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+    // Keep privacy, terms and support reachable even when the directory is offline.
+    body:tab==3&&(loading||error!=null)?settingsPage()
+      :loading?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
       const Text('تعذر الاتصال بقاعدة البيانات',textAlign:TextAlign.center,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
       const SizedBox(height:12),
@@ -991,7 +1009,7 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7.4',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7.5',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );
@@ -1108,6 +1126,93 @@ class _ShareAppCardState extends State<ShareAppCard> {
       )),
     ),
   );
+}
+
+// Legal information for the current directory workflow. Review with the
+// operator before store publication, and keep it consistent with actual use.
+class PolicySection {
+  final String heading,body;
+  const PolicySection(this.heading,this.body);
+}
+
+const privacySections=<PolicySection>[
+  PolicySection('حول خدماتك',
+    'KHIDMATAK دليل للخدمات المنزلية تديره إدارة خدماتك. يتيح تصفح الأقسام واختيار الفنيين والتواصل معهم مباشرة. لا يتطلب تصفح الدليل إنشاء حساب للزبون.'),
+  PolicySection('بيانات الزبائن وتفضيلات الجهاز',
+    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمحافظة والمنطقة التي تختارها يدوياً، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+  PolicySection('بيانات الفنيين المنشورة',
+    'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
+  PolicySection('البلاغات والاتصال بالخادم',
+    'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
+  PolicySection('المشاركة والروابط الخارجية',
+    'عند اختيار الاتصال أو واتساب أو مشاركة المحتوى أو فتح إعلان خارجي، ينتقل التحكم إلى التطبيق أو الموقع الذي تختاره. يخضع استخدام هذه الخدمات الخارجية لسياسات مزوديها. وقد تُحمّل الصور والإعلانات من خوادم خارجية تستقبل بيانات الاتصال التقنية. لا يضيف الإصدار الحالي نظام تتبع إعلاني مخصصاً داخل التطبيق.'),
+  PolicySection('الحماية والاحتفاظ والحذف',
+    'تُرسل طلبات الدليل عبر اتصال HTTPS، وتُقيّد صلاحيات تعديل قاعدة البيانات بحسابات الإدارة. تبقى ملفات الفنيين والبلاغات محفوظة إلى حين مراجعتها أو إزالتها، ولا توجد مدة حذف تلقائي محددة في هذه النسخة. تعطيل ملف الفني يخفيه من الدليل ولا يعني حذفه من قاعدة البيانات. يمكن طلب تصحيح البيانات أو إيقاف عرضها أو حذفها من الإدارة، مع مراعاة الحاجة التشغيلية وأي التزامات نظامية.'),
+  PolicySection('طلبات الخصوصية والتواصل',
+    'للاستفسارات المتعلقة بالخصوصية أو لطلب تصحيح أو إزالة بياناتك الشخصية المنشورة، تواصل مع إدارة خدماتك عبر زر التواصل أدناه. قد تطلب الإدارة معلومات كافية للتحقق من ملكيتك للبيانات قبل تنفيذ الطلب.'),
+];
+
+const termsSections=<PolicySection>[
+  PolicySection('طبيعة الخدمة',
+    'خدماتك دليل يربط الزبائن بالفنيين المستقلين. يستطيع الزبون اختيار الفني المناسب والاتصال به مباشرة. لا ينفذ التطبيق الأعمال المنزلية بنفسه، ولا يدير الحجوزات أو المدفوعات في هذه النسخة.'),
+  PolicySection('اختيار الفني والاتفاق على العمل',
+    'يتفق الزبون والفني مباشرة على تفاصيل الخدمة والسعر وموعد التنفيذ وأي ضمان مطلوب. يُنصح بالتحقق من هوية الفني ومؤهلاته المناسبة للعمل، والاتفاق بوضوح على التكلفة ونطاق العمل قبل البدء، خصوصاً في الخدمات التي تتطلب خبرة متخصصة.'),
+  PolicySection('التزامات الفني',
+    'على الفني تقديم معلومات صحيحة ومحدثة، والحصول على إذن أصحاب أي صور أو بيانات يقدمها للنشر. ويجب احترام خصوصية الزبائن وتنفيذ الأعمال بصورة آمنة ومهنية. تراجع الإدارة طلبات الانضمام وقد توقف عرض المعلومات غير الدقيقة أو المخالفة.'),
+  PolicySection('الاستخدام المقبول',
+    'يُستخدم الدليل للبحث عن الخدمات والتواصل بشأنها. لا يجوز استخدام بيانات الفنيين للإزعاج أو الاحتيال أو جمع الأرقام بالجملة أو نشر بيانات شخصية دون إذن. كما لا يجوز إرسال بلاغات كاذبة أو إساءة استخدام التطبيق.'),
+  PolicySection('الإعلانات والبلاغات',
+    'قد يعرض التطبيق إعلانات أو روابط خارجية. اقرأ شروط العرض عند التعامل مع أي جهة معلنة. إذا وجدت خطأ في معلومات فني، استخدم زر الإبلاغ لتتمكن الإدارة من مراجعته.'),
+  PolicySection('المسؤولية والتغييرات',
+    'تعرض الإدارة معلومات الدليل وتسعى إلى تحديثها، لكن وجود فني في الدليل لا يعد ضماناً لجودة كل عمل. تقع مسؤولية تنفيذ الخدمة والاتفاق عليها على أطرافها، دون المساس بحقوق المستخدم التي تكفلها القوانين المعمول بها. قد تُحدّث هذه الشروط عند تغيير وظائف التطبيق.'),
+];
+
+class PolicyPage extends StatelessWidget {
+  final bool privacy;
+  const PolicyPage({super.key,required this.privacy});
+
+  Future<void> contactPrivacy(BuildContext context) async{
+    final link=Uri.https('wa.me','/$adminWhatsApp',{
+      'text':'السلام عليكم، لدي استفسار أو طلب متعلق بالخصوصية في تطبيق KHIDMATAK.\nتفاصيل الطلب: ',
+    });
+    try{
+      if(!await launchUrl(link,mode:LaunchMode.externalApplication)){
+        throw Exception('Unable to open WhatsApp');
+      }
+    }catch(_){
+      if(!context.mounted)return;
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content:const Text('تعذر فتح واتساب. يمكنك نسخ رقم الإدارة.'),
+        action:SnackBarAction(label:'نسخ الرقم',onPressed:(){
+          Clipboard.setData(const ClipboardData(text:'+$adminWhatsApp'));
+        }),
+      ));
+    }
+  }
+
+  @override Widget build(BuildContext context){
+    final sections=privacy?privacySections:termsSections;
+    return Scaffold(
+      appBar:AppBar(title:Text(privacy?'سياسة الخصوصية':'شروط الاستخدام')),
+      body:ListView(padding:const EdgeInsets.fromLTRB(16,12,16,24),children:[
+        Text('آخر تحديث: 31 ديسمبر 2026',
+          style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+        const SizedBox(height:12),
+        for(final section in sections)...[
+          Container(decoration:panelDecoration(context),padding:const EdgeInsets.all(16),
+            child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(section.heading,style:Theme.of(context).textTheme.titleMedium),
+              const SizedBox(height:8),
+              Text(section.body,style:Theme.of(context).textTheme.bodyMedium?.copyWith(height:1.75)),
+            ]),
+          ),
+          const SizedBox(height:12),
+        ],
+        if(privacy)FilledButton.icon(onPressed:()=>contactPrivacy(context),
+          icon:const Icon(Icons.chat_outlined),label:const Text('التواصل بشأن الخصوصية')),
+      ]),
+    );
+  }
 }
 
 class CircleNav extends StatelessWidget {
