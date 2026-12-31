@@ -195,10 +195,20 @@ class Khidmatak extends StatefulWidget {
 class _KhidmatakState extends State<Khidmatak> {
   late ThemeMode mode;
   late bool onboarded;
+  bool _showSplash = true;
+  late final Timer _splashTimer;
   @override void initState() {
     super.initState();
     mode = ThemeMode.values.firstWhere((m)=>m.name==widget.prefs.getString('mode'), orElse:()=>ThemeMode.system);
     onboarded = widget.prefs.getBool('onboarded') ?? false;
+    // Load the directory behind the startup artwork; don't delay network requests.
+    _splashTimer = Timer(const Duration(milliseconds: 1450), () {
+      if (mounted) setState(() => _showSplash = false);
+    });
+  }
+  @override void dispose() {
+    _splashTimer.cancel();
+    super.dispose();
   }
   void setMode(ThemeMode m) { setState(()=>mode=m); widget.prefs.setString('mode',m.name); }
   ThemeData theme(Brightness b) {
@@ -262,6 +272,20 @@ class _KhidmatakState extends State<Khidmatak> {
     supportedLocales:const [Locale('ar'),Locale('en')],
     localizationsDelegates:GlobalMaterialLocalizations.delegates,
     theme:theme(Brightness.light), darkTheme:theme(Brightness.dark), themeMode:mode,
+    builder:(ctx,child){
+      final reduceMotion=MediaQuery.of(ctx).disableAnimations;
+      return Stack(fit:StackFit.expand,children:[
+        AbsorbPointer(absorbing:_showSplash,
+          child:ExcludeSemantics(excluding:_showSplash,child:child??const SizedBox.expand())),
+        Positioned.fill(child:IgnorePointer(ignoring:!_showSplash,
+          child:AnimatedSwitcher(
+            duration:reduceMotion?Duration.zero:const Duration(milliseconds:260),
+            child:_showSplash?const BrandSplash(key:ValueKey('brand-splash'))
+                :const SizedBox.expand(key:ValueKey('brand-ready')),
+          ),
+        )),
+      ]);
+    },
     home:onboarded?Home(prefs:widget.prefs,mode:mode,onMode:setMode)
       :Onboarding(onDone:(){widget.prefs.setBool('onboarded',true);setState(()=>onboarded=true);}),
   );
@@ -300,20 +324,143 @@ class _OnboardingState extends State<Onboarding> {
     ]))),
   );
 }
+// Brand identity: home roof, the letter K, and an integrated wrench.
+// The approved mark is redrawn as a scalable Flutter path so no image assets,
+// new packages, or pubspec edits are needed for the app's header and splash.
+const brandCharcoal = Color(0xFF131918);
+const brandGold = Color(0xFFD4B77D);
+
+class BrandMarkPainter extends CustomPainter {
+  const BrandMarkPainter();
+  @override void paint(Canvas canvas, Size size) {
+    final side=size.shortestSide;
+    canvas.save();
+    canvas.translate((size.width-side)/2,(size.height-side)/2);
+    canvas.scale(side/1254,side/1254);
+    final mark=Path()
+      ..moveTo(252,547)
+      ..lineTo(627,270)
+      ..lineTo(793,393)
+      ..lineTo(793,335)
+      ..lineTo(889,335)
+      ..lineTo(889,464)
+      ..lineTo(1001,547)
+      ..lineTo(1001,645)
+      ..lineTo(937,604)
+      ..lineTo(937,974)
+      ..lineTo(877,974)
+      ..lineTo(877,563)
+      ..lineTo(627,378)
+      ..lineTo(378,563)
+      ..lineTo(378,921)
+      ..lineTo(408,921)
+      ..lineTo(408,572)
+      ..lineTo(527,483)
+      ..lineTo(527,672)
+      ..lineTo(726,484)
+      ..lineTo(807,544)
+      ..lineTo(624,718)
+      ..lineTo(707,793)
+      ..cubicTo(770,763,830,794,850,854)
+      ..lineTo(772,845)
+      ..lineTo(740,882)
+      ..lineTo(766,923)
+      ..lineTo(842,930)
+      ..cubicTo(807,992,727,995,682,951)
+      ..cubicTo(669,939,660,925,656,909)
+      ..lineTo(528,783)
+      ..lineTo(528,973)
+      ..lineTo(318,973)
+      ..lineTo(318,605)
+      ..lineTo(252,645)
+      ..close();
+    final paint=Paint()
+      ..color=brandGold
+      ..isAntiAlias=true;
+    canvas.drawPath(mark,paint);
+    canvas.restore();
+  }
+  @override bool shouldRepaint(covariant BrandMarkPainter oldDelegate)=>false;
+}
+
+class BrandMark extends StatelessWidget {
+  final double size;
+  const BrandMark({super.key,this.size=39});
+  @override Widget build(BuildContext context)=>SizedBox.square(
+    dimension:size,
+    child:DecoratedBox(
+      decoration:BoxDecoration(
+        color:brandCharcoal,
+        borderRadius:BorderRadius.circular(size*.28),
+        border:Border.all(color:brandGold.withOpacity(.34)),
+      ),
+      child:const CustomPaint(painter:BrandMarkPainter()),
+    ),
+  );
+}
+
+class BrandWordmark extends StatelessWidget {
+  final double fontSize;
+  const BrandWordmark({super.key,this.fontSize=20});
+  @override Widget build(BuildContext context)=>Directionality(
+    textDirection:TextDirection.ltr,
+    child:Text.rich(TextSpan(style:TextStyle(
+      color:Theme.of(context).colorScheme.onSurface,
+      fontSize:fontSize,fontWeight:FontWeight.w900,letterSpacing:.4,
+    ),children:[
+      const TextSpan(text:'KHIDMA'),
+      TextSpan(text:'TAK',style:TextStyle(color:accentColor(context))),
+    ]),maxLines:1,overflow:TextOverflow.ellipsis),
+  );
+}
+
 class Brand extends StatelessWidget {
   const Brand({super.key});
+  @override Widget build(BuildContext context)=>Directionality(
+    textDirection:TextDirection.ltr,
+    child:Row(mainAxisSize:MainAxisSize.min,children:const [
+      BrandMark(),
+      SizedBox(width:9),
+      Flexible(child:BrandWordmark()),
+    ]),
+  );
+}
+
+class BrandSplash extends StatelessWidget {
+  const BrandSplash({super.key});
   @override Widget build(BuildContext context){
-    return Directionality(textDirection:TextDirection.ltr,child:Row(mainAxisSize:MainAxisSize.min,children:[
-      Container(width:39,height:39,decoration:BoxDecoration(
-        color:isNight(context)?ink:const Color(0xFFF4EBD6),
-        borderRadius:BorderRadius.circular(13),border:Border.all(color:accentColor(context).withOpacity(.38))),
-        child:Icon(Icons.home_repair_service_rounded,color:accentColor(context),size:23)),
-      const SizedBox(width:9),
-      Flexible(child:Text.rich(TextSpan(style:TextStyle(
-        color:Theme.of(context).colorScheme.onSurface,fontSize:20,fontWeight:FontWeight.w900,letterSpacing:.4),
-        children:[const TextSpan(text:'KHIDMA'),TextSpan(text:'TAK',style:TextStyle(color:Theme.of(context).colorScheme.primary))]),
-        maxLines:1,overflow:TextOverflow.ellipsis)),
-    ]));
+    final reduceMotion=MediaQuery.of(context).disableAnimations;
+    final background=Theme.of(context).scaffoldBackgroundColor;
+    final dark=isNight(context);
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value:SystemUiOverlayStyle(
+        statusBarColor:background,
+        statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
+        statusBarBrightness:dark?Brightness.dark:Brightness.light,
+        systemNavigationBarColor:background,
+        systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark,
+      ),
+      child:ColoredBox(color:background,child:SafeArea(child:Center(
+        child:Padding(padding:const EdgeInsets.symmetric(horizontal:32),
+          child:TweenAnimationBuilder<double>(
+            tween:Tween(begin:0.0,end:1.0),
+            duration:reduceMotion?Duration.zero:const Duration(milliseconds:850),
+            curve:Curves.easeOutCubic,
+            builder:(context,value,child)=>Opacity(
+              opacity:value,
+              child:Transform.scale(scale:.88+.12*value,child:child),
+            ),
+            child:FittedBox(fit:BoxFit.scaleDown,
+              child:Column(mainAxisSize:MainAxisSize.min,children:const [
+                BrandMark(size:134),
+                SizedBox(height:24),
+                BrandWordmark(fontSize:32),
+              ]),
+            ),
+          ),
+        ),
+      ))),
+    );
   }
 }
 class ServiceMark extends StatelessWidget {
@@ -810,8 +957,8 @@ class _HomeState extends State<Home> {
       ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),trailing:const Icon(Icons.chevron_left_rounded),onTap:load),
     ])),
     const SizedBox(height:12),
-    Container(decoration:panelDecoration(context),child:const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.1'))),
+    Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
+      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار 7.2'))),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
@@ -830,7 +977,7 @@ class _HomeState extends State<Home> {
       TextButton.icon(icon:const Icon(Icons.copy_rounded),label:const Text('نسخ تفاصيل الخطأ'),
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
-      const SizedBox(height:8),const Text('الإصدار 7.1',textAlign:TextAlign.center),
+      const SizedBox(height:8),const Text('الإصدار 7.2',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
     bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
   );

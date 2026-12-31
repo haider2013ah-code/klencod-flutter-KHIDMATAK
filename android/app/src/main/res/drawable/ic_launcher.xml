@@ -1,34 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
     android:width="108dp"
     android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108">
+    android:viewportWidth="1254"
+    android:viewportHeight="1254">
 
-    <!-- ============================================================ -->
-    <!-- 1) الخلفية: مربع بزوايا دائرية + تدرج أزرق Flutter            -->
-    <!-- ============================================================ -->
     <path
-        android:pathData="M24,0 L84,0 A24,24 0 0 1 108,24 L108,84 A24,24 0 0 1 84,108 L24,108 A24,24 0 0 1 0,84 L0,24 A24,24 0 0 1 24,0 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:startX="0"
-                android:startY="0"
-                android:endX="108"
-                android:endY="108"
-                android:type="linear">
-                <item android:offset="0" android:color="#FF42A5F5" />
-                <item android:offset="1" android:color="#FF1976D2" />
-            </gradient>
-        </aapt:attr>
-    </path>
+        android:fillColor="#131918"
+        android:pathData="M0,0 H1254 V1254 H0 Z" />
 
-    <!-- ============================================================ -->
-    <!-- 2) حرف F أبيض بخط عريض                                       -->
-    <!-- ============================================================ -->
     <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M38,30 L74,30 L74,42 L52,42 L52,50 L70,50 L70,62 L52,62 L52,80 L38,80 Z" />
+        android:fillColor="#D4B77D"
+        android:pathData="M252,547 L627,270 L793,393 L793,335 L889,335 L889,464 L1001,547 L1001,645 L937,604 L937,974 L877,974 L877,563 L627,378 L378,563 L378,921 L408,921 L408,572 L527,483 L527,672 L726,484 L807,544 L624,718 L707,793 C770,763 830,794 850,854 L772,845 L740,882 L766,923 L842,930 C807,992 727,995 682,951 C669,939 660,925 656,909 L528,783 L528,973 L318,973 L318,605 L252,645 Z" />
 
 </vector>
