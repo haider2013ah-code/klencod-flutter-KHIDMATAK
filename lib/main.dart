@@ -68,8 +68,8 @@ const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.5';
-const appReleaseBuild = 805;
+const appVersion = '8.6';
+const appReleaseBuild = 806;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 const technicianJoinMessage =
@@ -2562,23 +2562,6 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
         TextPanel(title:'تفاصيل العمل',text:t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details,icon:Icons.assignment_outlined),
         const SizedBox(height:12),
         if(t.portfolio.isNotEmpty)...[PortfolioGallery(images:t.portfolio),const SizedBox(height:12)],
-        Container(padding:const EdgeInsets.all(16),decoration:panelDecoration(context),
-          child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Row(children:[Icon(Icons.phone_outlined,color:Theme.of(context).colorScheme.primary,size:20),
-              const SizedBox(width:8),Text('رقم الفني',style:Theme.of(context).textTheme.titleMedium)]),
-            const SizedBox(height:10),
-            if(hasPhone)
-              Row(children:[
-                Expanded(child:Directionality(textDirection:TextDirection.ltr,child:SelectableText(t.phone!,textAlign:TextAlign.center,
-                  style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w700)))),
-                IconButton(tooltip:'نسخ الرقم',icon:const Icon(Icons.copy_rounded,size:19),onPressed:() async{
-                  await Clipboard.setData(ClipboardData(text:t.phone!));
-                  if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الرقم')));
-                }),
-              ])
-            else Text('رقم الهاتف غير متوفر',style:TextStyle(color:subtleText(context))),
-          ]),
-        ),
         const SizedBox(height:6),
         TextButton.icon(onPressed:t.demo||!Directory.configured?null:report,
           icon:const Icon(Icons.flag_outlined,size:17),label:const Text('الإبلاغ عن معلومات خاطئة')),
