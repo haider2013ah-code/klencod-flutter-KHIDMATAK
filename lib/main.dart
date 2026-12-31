@@ -12,8 +12,10 @@ const ink = Color(0xFF202124);
 const mutedGold = Color(0xFF927238);
 const allAreas = 'جميع المناطق';
 const allCities = 'جميع المحافظات';
-const apiUrl = String.fromEnvironment('SUPABASE_URL');
-const apiKey = String.fromEnvironment('SUPABASE_ANON_KEY');
+// Set these two default values only when your Supabase project is ready.
+// Use the public anon key only. Never put a secret/service_role key here.
+const apiUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: '');
+const apiKey = String.fromEnvironment('SUPABASE_ANON_KEY', defaultValue: '');
 
 const iconMap = <String, IconData>{
   'ac': Icons.ac_unit_rounded,
@@ -47,7 +49,7 @@ class Technician {
   });
   factory Technician.fromJson(Map<String, dynamic> j) => Technician(
     id: j['id'].toString(), categoryId: j['category_id'].toString(),
-    name: j['com.hayder.khidmatak'] as String, province: j['province'] as String,
+    name: j['name'] as String, province: j['province'] as String,
     area: j['area'] as String, description: j['description'] as String? ?? '',
     details: j['details'] as String? ?? '', phone: j['phone'] as String?,
     whatsapp: j['whatsapp'] as String?, photo: j['photo_url'] as String?,
@@ -122,7 +124,22 @@ class _KhidmatakState extends State<Khidmatak> {
       useMaterial3:true, brightness:b,
       colorScheme:ColorScheme.fromSeed(seedColor:gold, brightness:b).copyWith(primary:dark?gold:mutedGold),
       scaffoldBackgroundColor:dark?const Color(0xFF141414):const Color(0xFFF8F9FA),
-      appBarTheme:AppBarTheme(backgroundColor:dark?const Color(0xFF141414):const Color(0xFFF8F9FA), centerTitle:true, elevation:0),
+      cardColor:dark?const Color(0xFF222222):Colors.white,
+      filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(
+        backgroundColor:ink, foregroundColor:Colors.white,
+        disabledBackgroundColor:dark?const Color(0xFF333333):const Color(0xFFE9E9E9),
+        disabledForegroundColor:dark?const Color(0xFFAAAAAA):const Color(0xFF777777),
+        minimumSize:const Size(0,44),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
+      )),
+      outlinedButtonTheme:OutlinedButtonThemeData(style:OutlinedButton.styleFrom(
+        foregroundColor:dark?gold:mutedGold,
+        side:BorderSide(color:dark?const Color(0xFF72613F):const Color(0xFFD8CCB4)),
+        minimumSize:const Size(0,44),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
+      )),
+      appBarTheme:AppBarTheme(backgroundColor:dark?const Color(0xFF141414):const Color(0xFFF8F9FA), centerTitle:true, elevation:0,
+        systemOverlayStyle:dark?SystemUiOverlayStyle.light:SystemUiOverlayStyle.dark),
       inputDecorationTheme:InputDecorationTheme(
         filled:true, fillColor:dark?const Color(0xFF252525):Colors.white,
         border:OutlineInputBorder(borderRadius:BorderRadius.circular(14),borderSide:BorderSide.none),
@@ -250,11 +267,11 @@ class _HomeState extends State<Home> {
       return SafeArea(child:Padding(padding:const EdgeInsets.fromLTRB(20,0,20,20),child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.stretch,children:[
         Text('تصفية حسب المنطقة',style:Theme.of(ctx).textTheme.titleLarge),
         const SizedBox(height:16),
-        DropdownButtonFormField<String>(value:p,isExpanded:true,decoration:const InputDecoration(labelText:'المحافظة'),
+        DropdownButtonFormField<String>(key:ValueKey('province-$p'),value:p,isExpanded:true,decoration:const InputDecoration(labelText:'المحافظة'),
           items:provinces.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
           onChanged:(s)=>localSet((){p=s??allCities;a=allAreas;})),
         const SizedBox(height:12),
-        DropdownButtonFormField<String>(value:a,isExpanded:true,decoration:const InputDecoration(labelText:'المنطقة'),
+        DropdownButtonFormField<String>(key:ValueKey('area-$p-$a'),value:a,isExpanded:true,decoration:const InputDecoration(labelText:'المنطقة'),
           items:available.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
           onChanged:(s)=>localSet(()=>a=s??allAreas)),
         const SizedBox(height:16),
@@ -318,7 +335,7 @@ class _HomeState extends State<Home> {
     for(final m in ThemeMode.values)RadioListTile<ThemeMode>(value:m,groupValue:widget.mode,onChanged:(x){if(x!=null)widget.onMode(x);},
       title:Text({ThemeMode.system:'حسب إعدادات الهاتف',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!)),
     const Divider(),ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),subtitle:Text('$province / $area'),onTap:filterSheet),
-    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • إصدار 0.1.0')),
+    const Divider(),const ListTile(leading:Icon(Icons.info_outline),title:Text('عن خدماتك'),subtitle:Text('دليل للتواصل المباشر مع الفنيين • النسخة الثانية')),
     ListTile(leading:const Icon(Icons.refresh),title:const Text('تحديث البيانات'),onTap:load),
   ]);
   @override Widget build(BuildContext context)=>Scaffold(
@@ -380,14 +397,34 @@ class _CategoryPageState extends State<CategoryPage>{
     return Scaffold(appBar:AppBar(title:Text(widget.category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
       if(widget.category.description.isNotEmpty)Text(widget.category.description,style:Theme.of(context).textTheme.bodyLarge),
       const SizedBox(height:12),
-      DropdownButtonFormField<String>(value:province,isExpanded:true,items:provinces.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
-        decoration:const InputDecoration(labelText:'المحافظة'),onChanged:(s){setState((){province=s??allCities;area=allAreas;});widget.onFilters(province,area);}),
-      const SizedBox(height:8),
-      DropdownButtonFormField<String>(value:area,isExpanded:true,items:areas.map((s)=>DropdownMenuItem(value:s,child:Text(s))).toList(),
-        decoration:const InputDecoration(labelText:'المنطقة'),onChanged:(s){setState(()=>area=s??allAreas);widget.onFilters(province,area);}),
+      LayoutBuilder(builder:(context,constraints){
+        final provinceField=DropdownButtonFormField<String>(
+          value:province,isExpanded:true,
+          style:Theme.of(context).textTheme.bodyMedium,
+          items:provinces.map((s)=>DropdownMenuItem(value:s,child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
+          decoration:const InputDecoration(labelText:'المحافظة',isDense:true),
+          onChanged:(s){setState((){province=s??allCities;area=allAreas;});widget.onFilters(province,area);},
+        );
+        final areaField=DropdownButtonFormField<String>(
+          key:ValueKey(province),value:area,isExpanded:true,
+          style:Theme.of(context).textTheme.bodyMedium,
+          items:areas.map((s)=>DropdownMenuItem(value:s,child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
+          decoration:const InputDecoration(labelText:'المنطقة',isDense:true),
+          onChanged:(s){setState(()=>area=s??allAreas);widget.onFilters(province,area);},
+        );
+        return constraints.maxWidth>=320 && MediaQuery.textScalerOf(context).scale(14)<=18
+          ? Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Expanded(child:provinceField),const SizedBox(width:8),Expanded(child:areaField)])
+          : Column(children:[provinceField,const SizedBox(height:8),areaField]);
+      }),
       const SizedBox(height:8),
       TextField(onChanged:(s)=>setState(()=>query=s),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'ابحث عن فني')),
-      const SizedBox(height:16),Text('عدد الفنيين: ${results.length}',style:Theme.of(context).textTheme.titleSmall),
+      const SizedBox(height:14),Row(children:[
+        Expanded(child:Text('الفنيون المتوفرون',style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700))),
+        Container(padding:const EdgeInsets.symmetric(horizontal:10,vertical:5),
+          decoration:BoxDecoration(color:gold.withOpacity(.18),borderRadius:BorderRadius.circular(12)),
+          child:Text('${results.length}',style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.bold))),
+      ]),
       const SizedBox(height:10),
       if(results.isEmpty)const EmptyState(text:'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
       ...results.map((t)=>TechnicianCard(tech:t,category:widget.category.name,saved:widget.favorites.contains(t.id),
@@ -419,10 +456,10 @@ class Avatar extends StatelessWidget {
   final Technician tech;
   const Avatar({super.key,required this.tech});
   @override Widget build(BuildContext context){
-    final fallback=Container(width:72,height:72,color:gold.withOpacity(.18),child:Icon(Icons.person_outline_rounded,size:38,color:Theme.of(context).colorScheme.primary));
+    final fallback=Container(width:64,height:64,color:gold.withOpacity(.16),child:Icon(Icons.person_outline_rounded,size:34,color:Theme.of(context).colorScheme.primary));
     final photo=tech.photo;
     return ClipRRect(borderRadius:BorderRadius.circular(16),child:photo==null||photo.isEmpty?fallback:
-      Image.network(photo,width:72,height:72,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
+      Image.network(photo,width:64,height:64,fit:BoxFit.cover,errorBuilder:(_,__,___)=>fallback));
   }
 }
 class TechnicianCard extends StatelessWidget {
@@ -432,8 +469,10 @@ class TechnicianCard extends StatelessWidget {
   final VoidCallback onFavorite,onDetail;
   const TechnicianCard({super.key,required this.tech,required this.category,required this.saved,required this.onFavorite,required this.onDetail});
   @override Widget build(BuildContext context)=>Card(
-    margin:const EdgeInsets.only(bottom:12),elevation:0,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(20),side:BorderSide(color:Theme.of(context).dividerColor.withOpacity(.13))),
-    child:Padding(padding:const EdgeInsets.all(13),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+    margin:const EdgeInsets.only(bottom:10),elevation:0,
+    color:Theme.of(context).cardColor,surfaceTintColor:Colors.transparent,
+    shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(16),side:BorderSide(color:Theme.of(context).dividerColor.withOpacity(.15))),
+    child:Padding(padding:const EdgeInsets.all(12),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
         Avatar(tech:tech),const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text(tech.name,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.bold)),
@@ -443,8 +482,8 @@ class TechnicianCard extends StatelessWidget {
         IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,color:Theme.of(context).colorScheme.primary)),
       ]),
       const SizedBox(height:10),Text(tech.description,maxLines:2,overflow:TextOverflow.ellipsis),
-      if(tech.demo)Text('بيانات تجريبية',style:Theme.of(context).textTheme.labelSmall),
-      const Divider(),
+      if(tech.demo)Padding(padding:const EdgeInsets.only(top:3),child:Text('بيانات تجريبية',style:Theme.of(context).textTheme.labelSmall)),
+      const Divider(height:18),
       Row(children:[
         Expanded(child:OutlinedButton(onPressed:onDetail,child:const Text('التفاصيل'))),
         const SizedBox(width:8),Expanded(child:FilledButton.icon(onPressed:tech.phone==null||tech.phone!.isEmpty?null:()=>contact(context,tech.phone!,false),
@@ -499,11 +538,30 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
       const SizedBox(height:8),Text('${t.province} - ${t.area}',textAlign:TextAlign.center),
       const SizedBox(height:24),const Text('نبذة عن العمل',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:8),Text(t.description),
       const Divider(height:32),const Text('تفاصيل العمل',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:8),Text(t.details.isEmpty?'لا توجد تفاصيل إضافية.':t.details),
-      const Divider(height:32),const Text('رقم الفني',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),const SizedBox(height:8),
-      Text(t.phone?.isNotEmpty==true?t.phone!:'غير متوفر',textDirection:TextDirection.ltr,style:Theme.of(context).textTheme.titleLarge),
-      const SizedBox(height:16),
-      FilledButton.icon(onPressed:t.phone==null||t.phone!.isEmpty?null:()=>contact(context,t.phone!,false),icon:const Icon(Icons.phone),label:const Text('اتصال الآن')),
-      OutlinedButton.icon(onPressed:wa==null||wa.isEmpty?null:()=>contact(context,wa,true),icon:const Icon(Icons.chat_outlined),label:const Text('واتساب')),
+      const Divider(height:32),
+      Container(padding:const EdgeInsets.all(16),
+        decoration:BoxDecoration(color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(16),
+          border:Border.all(color:Theme.of(context).dividerColor.withOpacity(.15))),
+        child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          const Text('رقم الفني',style:TextStyle(fontWeight:FontWeight.bold,fontSize:18)),
+          const SizedBox(height:10),
+          if(t.phone?.isNotEmpty==true)
+            Row(children:[
+              Expanded(child:Directionality(textDirection:TextDirection.ltr,child:SelectableText(t.phone!,textAlign:TextAlign.center,
+                style:Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w700)))),
+              IconButton(tooltip:'نسخ الرقم',icon:const Icon(Icons.copy_rounded,size:19),onPressed:() async {
+                await Clipboard.setData(ClipboardData(text:t.phone!));
+                if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الرقم')));
+              }),
+            ])
+          else Text('رقم الهاتف غير متوفر',style:Theme.of(context).textTheme.bodyMedium,textAlign:TextAlign.center),
+          const SizedBox(height:14),
+          FilledButton.icon(onPressed:t.phone==null||t.phone!.isEmpty?null:()=>contact(context,t.phone!,false),
+            icon:const Icon(Icons.phone),label:const Text('اتصال الآن')),
+          const SizedBox(height:8),
+          FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white),
+            onPressed:wa==null||wa.isEmpty?null:()=>contact(context,wa,true),icon:const Icon(Icons.chat_outlined),label:const Text('واتساب')),
+        ])),
       TextButton.icon(onPressed:t.demo||!Directory.configured?null:report,icon:const Icon(Icons.flag_outlined),label:const Text('الإبلاغ عن معلومات خاطئة')),
     ]));
   }
