@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
-import 'package:flutter/foundation.dart' show kReleaseMode;
+import 'package:flutter/foundation.dart' show kReleaseMode, compute;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -10,6 +11,8 @@ import 'package:url_launcher/url_launcher.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:image/image.dart' as img;
 
 const gold = Color(0xFFD7B978);
 const ink = Color(0xFF171B1B);
@@ -108,18 +111,10 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.10';
-const appReleaseBuild = 810;
+const appVersion = '8.11';
+const appReleaseBuild = 811;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
-const technicianJoinMessage =
-    'السلام عليكم، أرغب بالانضمام إلى تطبيق KHIDMATAK كفني.\n\n'
-    'الاسم الكامل: \n'
-    'الاختصاص: \n'
-    'المحافظة: البصرة\n'
-    'المنطقة (شمال البصرة): \n'
-    'رقم الهاتف: \n'
-    'نبذة عن الخبرة والخدمات: ';
 // Public project settings for KHIDMATAK. RLS protects published records.
 // Never put a secret or service_role key here.
 const apiUrl = String.fromEnvironment('SUPABASE_URL', defaultValue: 'https://frzzqbvxcqwufdyrmnln.supabase.co');
@@ -2133,29 +2128,15 @@ class MaintenancePage extends StatelessWidget {
 
 // Opening wa.me prepares the text for the technician to review and send.
 // The app never sends a message or publishes a technician automatically.
+// Technician enrollment remains separate from the public directory.
+// Only an authorized review can publish a technician.
 class JoinTechnicianCard extends StatelessWidget {
   const JoinTechnicianCard({super.key});
-  Future<void> openWhatsApp(BuildContext context) async {
-    final uri=Uri.https('wa.me','/$adminWhatsApp',{'text':technicianJoinMessage});
-    try {
-      if(!await launchUrl(uri,mode:LaunchMode.externalApplication)){
-        throw Exception('Unable to open WhatsApp');
-      }
-    }catch(_){
-      if(!context.mounted)return;
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-        content:const Text('تعذر فتح واتساب. يمكنك نسخ رقم الإدارة.'),
-        action:SnackBarAction(label:'نسخ الرقم',onPressed:(){
-          Clipboard.setData(const ClipboardData(text:'+$adminWhatsApp'));
-        }),
-      ));
-    }
-  }
   @override Widget build(BuildContext context)=>Container(
     decoration:panelDecoration(context,radius:20),
     padding:const EdgeInsets.all(16),
     child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+      Row(children:[
         Container(width:52,height:52,decoration:BoxDecoration(
           color:accentWash(context),borderRadius:BorderRadius.circular(15),
         ),child:Icon(Icons.person_add_alt_1_rounded,color:accentColor(context),size:27)),
@@ -2163,18 +2144,297 @@ class JoinTechnicianCard extends StatelessWidget {
         Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
           Text('انضم إلى خدماتك',style:Theme.of(context).textTheme.titleMedium),
           const SizedBox(height:4),
-          Text('سجّل اختصاصك واعرض خدماتك بعد موافقة الإدارة.',
-            style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+          Text('اعرض خدماتك بعد مراجعة الإدارة.',style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
         ])),
       ]),
       const SizedBox(height:14),
       FilledButton.icon(
-        onPressed:()=>openWhatsApp(context),
-        icon:const Icon(Icons.chat_outlined,size:21),
-        label:const Text('التواصل عبر واتساب'),
+        onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const TechnicianApplicationPage())),
+        icon:const Icon(Icons.person_add_alt_1_rounded,size:21),
+        label:const Text('انضم كفني'),
       ),
     ]),
   );
+}
+
+String? applicationPhone(String value){
+  const eastern='٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
+  final normalized=value.split('').map((ch){
+    final i=eastern.indexOf(ch);
+    return i<0?ch:'${i%10}';
+  }).join().replaceAll(RegExp(r'[^0-9]'),'');
+  if(RegExp(r'^07[0-9]{9}$').hasMatch(normalized))return normalized;
+  if(RegExp(r'^9647[0-9]{9}$').hasMatch(normalized))return '0${normalized.substring(3)}';
+  if(RegExp(r'^009647[0-9]{9}$').hasMatch(normalized))return '0${normalized.substring(5)}';
+  return null;
+}
+
+// Re-encode selected photos off the UI isolate; discard EXIF/location metadata.
+// Only a single still JPEG frame is sent to the private review queue.
+Uint8List compressApplicationPhoto(Map<String,Object> args){
+  final bytes=args['bytes'] as Uint8List;
+  final avatar=args['avatar'] as bool;
+  final decoder=img.findDecoderForData(bytes);
+  final info=decoder?.startDecode(bytes);
+  if(info==null||info.width<1||info.height<1||info.width*info.height>16000000){
+    throw const FormatException('Unsupported image size');
+  }
+  final decoded=decoder!.decodeFrame(0);
+  if(decoded==null)throw const FormatException('Invalid image');
+  var resized=img.bakeOrientation(decoded);
+  final maxSide=avatar?640:1280;
+  if(resized.width>maxSide||resized.height>maxSide){
+    resized=resized.width>=resized.height
+      ?img.copyResize(resized,width:maxSide)
+      :img.copyResize(resized,height:maxSide);
+  }
+  // Fresh RGB canvas omits embedded camera/location data and flattens alpha.
+  var clean=img.Image(width:resized.width,height:resized.height,numChannels:3);
+  img.fill(clean,color:img.ColorRgb8(255,255,255));
+  img.compositeImage(clean,resized);
+  final cap=avatar?130000:280000;
+  for(var pass=0;pass<4;pass++){
+    for(final quality in [86,76,65,54,44]){
+      final result=img.encodeJpg(clean,quality:quality);
+      if(result.length<=cap)return result;
+    }
+    final w=(clean.width*.75).round().clamp(1,1280).toInt();
+    final h=(clean.height*.75).round().clamp(1,1280).toInt();
+    clean=img.copyResize(clean,width:w,height:h);
+  }
+  throw const FormatException('Unable to compress photo');
+}
+
+class TechnicianApplicationPage extends StatefulWidget {
+  const TechnicianApplicationPage({super.key});
+  @override State<TechnicianApplicationPage> createState()=>_TechnicianApplicationPageState();
+}
+class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
+  final form=GlobalKey<FormState>();
+  final name=TextEditingController(), phone=TextEditingController(), whatsapp=TextEditingController();
+  final description=TextEditingController(), details=TextEditingController();
+  final picker=ImagePicker();
+  List<ServiceCategory> choices=[];
+  String? categoryId,area;
+  Uint8List? avatar;
+  final gallery=<Uint8List>[];
+  bool loading=true,picking=false,sending=false,consent=false,sameNumber=true,submitted=false;
+  String? categoryError,error;
+  bool get busy=>picking||sending;
+  @override void initState(){super.initState();loadCategories();}
+  @override void dispose(){
+    for(final c in [name,phone,whatsapp,description,details]){c.dispose();}
+    super.dispose();
+  }
+  Future<void> loadCategories() async{
+    setState((){loading=true;categoryError=null;});
+    try{
+      if(!Directory.configured)throw Exception();
+      final rows=await Directory.categoryRows();
+      final list=rows.map(ServiceCategory.fromJson).toList();
+      if(!mounted)return;
+      setState((){
+        choices=list;
+        if(!choices.any((c)=>c.id==categoryId))categoryId=null;
+        if(choices.isEmpty)categoryError='لا توجد أقسام متاحة للتسجيل الآن.';
+      });
+    }catch(_){if(mounted)setState(()=>categoryError='تعذر تحميل الأقسام. تحقق من الإنترنت وحاول مجدداً.');}
+    finally{if(mounted)setState(()=>loading=false);}
+  }
+  void message(String text){
+    if(mounted)setState(()=>error=text);
+  }
+  Future<void> pickPhoto(bool profile) async{
+    if(busy||(!profile&&gallery.length>=6))return;
+    setState((){picking=true;error=null;});
+    try{
+      // One photo at a time avoids unbounded multi-image memory use.
+      final file=await picker.pickImage(source:ImageSource.gallery,
+        maxWidth:profile?1280:1920,maxHeight:profile?1280:1920,imageQuality:92);
+      if(file==null||!mounted)return;
+      if(await file.length()>8*1024*1024)throw const FormatException('Photo too large');
+      final bytes=await file.readAsBytes();
+      if(bytes.isEmpty||bytes.length>8*1024*1024)throw const FormatException('Photo size');
+      final result=await compute(compressApplicationPhoto,<String,Object>{'bytes':bytes,'avatar':profile});
+      if(!mounted)return;
+      setState((){if(profile){avatar=result;}else if(gallery.length<6){gallery.add(result);}});
+    }catch(_){message('تعذر تجهيز الصورة. اختر صورة JPG أو PNG أو WebP أخرى.');}
+    finally{if(mounted)setState(()=>picking=false);}
+  }
+  Future<void> submit() async{
+    if(busy||submitted||loading||categoryError!=null)return;
+    FocusScope.of(context).unfocus();
+    if(!(form.currentState?.validate()??false))return;
+    if(!consent){message('وافق على إرسال بياناتك ونشرها بعد المراجعة.');return;}
+    final ph=applicationPhone(phone.text)!;
+    final wa=sameNumber?ph:applicationPhone(whatsapp.text)!;
+    setState((){sending=true;error=null;});
+    try{
+      final r=await http.post(Directory.endpoint('rpc/khidmatak_submit_application'),
+        headers:Directory.headers,
+        body:jsonEncode({'p_application':{
+          'name':name.text.trim(),'category_id':categoryId,'area':area,
+          'phone':ph,'whatsapp':wa,'description':description.text.trim(),
+          'details':details.text.trim(),'consent':true,
+          'photo_data':avatar==null?null:base64Encode(avatar!),
+          'portfolio_data':gallery.map(base64Encode).toList(),
+        }})).timeout(const Duration(seconds:60));
+      if(!mounted)return;
+      if(r.statusCode>=200&&r.statusCode<300){
+        final result=jsonDecode(r.body);
+        if(result=='received'){
+          setState((){submitted=true;avatar=null;gallery.clear();consent=false;});
+          for(final c in [name,phone,whatsapp,description,details]){c.clear();}
+          return;
+        }
+        if(result=='unavailable'){message('لا يمكن تسجيل طلب جديد بهذا الرقم حالياً. إذا سبق أن أرسلت طلباً أو لديك ملف، تواصل مع الإدارة.');return;}
+        if(result=='busy'){message('طلبات الانضمام ممتلئة حالياً. يرجى المحاولة لاحقاً أو التواصل مع الإدارة.');return;}
+      }
+      Map<String,dynamic> response={};
+      try{response=Map<String,dynamic>.from(jsonDecode(r.body) as Map);}catch(_){}
+      if(response['code']=='PGRST202'||response['code']=='42883'){
+        message('التسجيل الإلكتروني غير متاح حالياً. يمكنك التواصل مع الإدارة.');
+      }else if(response['message']=='INVALID_APPLICATION'){
+        message('تحقق من الاسم والأرقام والقسم والمنطقة ثم حاول مجدداً.');
+      }else if(response['message']=='INVALID_IMAGE'){
+        message('إحدى الصور غير مناسبة. أزلها واختر صورة أخرى.');
+      }else{message('تعذر إرسال الطلب. حاول مجدداً أو تواصل مع الإدارة.');}
+    }catch(_){message('لم نستطع تأكيد وصول الطلب. تحقق من الإنترنت؛ إذا كان الطلب قد وصل فلن يُسجل مرتين.');}
+    finally{if(mounted)setState(()=>sending=false);}
+  }
+  Widget caption(String text)=>Padding(padding:const EdgeInsets.only(bottom:10),
+    child:Text(text,style:Theme.of(context).textTheme.titleMedium));
+  Widget section(List<Widget> children)=>Container(
+    margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(15),
+    decoration:panelDecoration(context,radius:18),
+    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:children));
+  Widget input(TextEditingController c,String label,int max,{int lines=1,bool number=false,bool requiredName=false}){
+    return Padding(padding:const EdgeInsets.only(bottom:12),child:TextFormField(
+      controller:c,enabled:!busy,maxLength:max,maxLines:lines,
+      textDirection:number?TextDirection.ltr:TextDirection.rtl,
+      keyboardType:number?TextInputType.phone:(lines>1?TextInputType.multiline:TextInputType.name),
+      inputFormatters:[if(number)FilteringTextInputFormatter.allow(RegExp(r'[0-9٠-٩۰-۹+ ()-]'))],
+      decoration:InputDecoration(labelText:label,counterText:lines==1?'':null,
+        hintText:number?'0770 000 0000':null),
+      validator:(v){
+        if(number&&applicationPhone(v??'')==null)return 'أدخل رقم هاتف عراقياً صحيحاً';
+        if(requiredName&&(v??'').trim().length<2)return 'أدخل الاسم الكامل';
+        return null;
+      },
+    ));
+  }
+  Widget thumb(Uint8List bytes,VoidCallback remove)=>Stack(fit:StackFit.expand,children:[
+    ClipRRect(borderRadius:BorderRadius.circular(12),child:Image.memory(bytes,fit:BoxFit.cover,cacheWidth:320)),
+    Positioned(top:2,left:2,child:Material(color:Colors.black54,shape:const CircleBorder(),
+      child:IconButton(tooltip:'إزالة الصورة',onPressed:busy?null:remove,
+        icon:const Icon(Icons.close,color:Colors.white,size:18),visualDensity:VisualDensity.compact))),
+  ]);
+  Widget addTile(VoidCallback action)=>OutlinedButton(
+    onPressed:busy?null:action,
+    style:OutlinedButton.styleFrom(padding:EdgeInsets.zero,shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(12))),
+    child:const Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+      Icon(Icons.add_photo_alternate_outlined,size:28),SizedBox(height:4),Text('إضافة',style:TextStyle(fontSize:12)),
+    ]));
+  Widget support()=>TextButton.icon(
+    onPressed:busy?null:()=>contact(context,adminWhatsApp,true),
+    icon:const Icon(Icons.chat_outlined),label:const Text('التواصل مع الإدارة'),
+  );
+  @override Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    return PopScope(canPop:!busy,child:Scaffold(
+      appBar:AppBar(title:const Text('انضم كفني')),
+      body:SafeArea(child:submitted?Center(child:Padding(
+        padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Container(padding:const EdgeInsets.all(24),decoration:BoxDecoration(color:accentWash(context),shape:BoxShape.circle),
+            child:Icon(Icons.check_circle_outline_rounded,color:accentColor(context),size:58)),
+          const SizedBox(height:20),Text('تم إرسال طلبك',style:theme.textTheme.headlineSmall),
+          const SizedBox(height:12),Text('طلبك قيد المراجعة. ستتواصل الإدارة معك عند الحاجة. لن يظهر ملفك للزبائن إلا بعد الموافقة.',
+            textAlign:TextAlign.center,style:theme.textTheme.bodyMedium),
+          const SizedBox(height:20),
+          SizedBox(width:double.infinity,child:FilledButton(onPressed:()=>Navigator.pop(context),child:const Text('العودة إلى الإعدادات'))),
+          support(),
+        ]))):Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
+          Row(children:[
+            Container(padding:const EdgeInsets.all(12),decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(16)),
+              child:Icon(Icons.handyman_outlined,color:accentColor(context),size:30)),
+            const SizedBox(width:12),
+            Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text('أضف ملفك المهني',style:theme.textTheme.headlineSmall),
+              Text('خدمات شمال البصرة',style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+            ])),
+          ]),
+          const SizedBox(height:18),
+          section([
+            caption('الصورة الشخصية (اختياري)'),
+            Center(child:SizedBox(width:106,height:106,child:avatar==null?addTile(()=>pickPhoto(true)):
+              thumb(avatar!,()=>setState(()=>avatar=null)))),
+            const SizedBox(height:10),
+            Text('اختر صورة واضحة تملك حق نشرها.',textAlign:TextAlign.center,style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ]),
+          section([
+            caption('المعلومات الأساسية'),
+            input(name,'الاسم الكامل',120,requiredName:true),
+            if(loading)const LinearProgressIndicator(),
+            if(categoryError!=null)...[
+              Text(categoryError!,style:TextStyle(color:theme.colorScheme.error)),
+              TextButton.icon(onPressed:busy?null:loadCategories,icon:const Icon(Icons.refresh),label:const Text('إعادة تحميل الأقسام')),
+            ],
+            DropdownButtonFormField<String>(
+              value:categoryId,isExpanded:true,decoration:const InputDecoration(labelText:'اختصاص الفني'),
+              items:choices.map((c)=>DropdownMenuItem(value:c.id,child:Text(c.name,overflow:TextOverflow.ellipsis))).toList(),
+              onChanged:busy||loading||choices.isEmpty?null:(v)=>setState(()=>categoryId=v),
+              validator:(v)=>v==null?'اختر الخدمة':null,
+            ),
+            const SizedBox(height:12),
+            DropdownButtonFormField<String>(
+              value:area,isExpanded:true,decoration:const InputDecoration(labelText:'منطقة العمل'),
+              items:northBasraAreas.map((a)=>DropdownMenuItem(value:a,child:Text(a))).toList(),
+              onChanged:busy?null:(v)=>setState(()=>area=v),
+              validator:(v)=>v==null?'اختر المنطقة':null,
+            ),
+          ]),
+          section([
+            caption('طرق التواصل'),
+            input(phone,'رقم الهاتف',22,number:true),
+            SwitchListTile(contentPadding:EdgeInsets.zero,value:sameNumber,
+              onChanged:busy?null:(v)=>setState(()=>sameNumber=v),
+              title:const Text('واتساب هو نفس رقم الهاتف')),
+            if(!sameNumber)input(whatsapp,'رقم واتساب',22,number:true),
+          ]),
+          section([
+            caption('عن خدماتك'),
+            input(description,'نبذة عن العمل (اختياري)',500,lines:3),
+            input(details,'تفاصيل العمل (اختياري)',2000,lines:4),
+          ]),
+          section([
+            Row(children:[Expanded(child:caption('معرض الأعمال (اختياري)')),Text('${gallery.length}/6',style:theme.textTheme.bodySmall)]),
+            GridView.count(crossAxisCount:3,shrinkWrap:true,physics:const NeverScrollableScrollPhysics(),
+              mainAxisSpacing:8,crossAxisSpacing:8,children:[
+                for(var i=0;i<gallery.length;i++)thumb(gallery[i],()=>setState(()=>gallery.removeAt(i))),
+                if(gallery.length<6)addTile(()=>pickPhoto(false)),
+              ]),
+            if(picking)...[const SizedBox(height:12),const LinearProgressIndicator()],
+            const SizedBox(height:10),
+            Text('حتى 6 صور. يتم ضغط الصور قبل إرسالها لتقليل استهلاك الإنترنت.',style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ]),
+          section([
+            CheckboxListTile(contentPadding:EdgeInsets.zero,value:consent,
+              onChanged:busy?null:(v)=>setState(()=>consent=v??false),
+              title:const Text('أوافق على إرسال البيانات والصور للإدارة ونشر المعلومات وطرق التواصل المختارة بعد الموافقة.'),
+              controlAffinity:ListTileControlAffinity.leading),
+            Text('أرسل معلوماتك وصور أعمالك فقط بعد الحصول على الإذن اللازم.',
+              style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ]),
+          if(error!=null)Padding(padding:const EdgeInsets.only(bottom:12),child:Text(error!,
+            textAlign:TextAlign.center,style:TextStyle(color:theme.colorScheme.error,fontWeight:FontWeight.w600))),
+          FilledButton.icon(onPressed:busy||loading||categoryError!=null?null:submit,
+            icon:sending?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2)):
+              const Icon(Icons.send_rounded),
+            label:Text(sending?'جارٍ إرسال الطلب…':'إرسال طلب الانضمام')),
+          support(),
+        ]))),
+    ));
+  }
 }
 
 // Optional distribution setting. Missing/empty rows or network errors must
@@ -2260,6 +2520,8 @@ const privacySections=<PolicySection>[
     'يعرض التطبيق آخر بيانات منشورة محفوظة محلياً للأقسام والفنيين والإشعارات لمدة تصل إلى سبعة أيام عند تعذر تحديثها، وبالإعلانات لمدة يوم واحد. تُزال النسخ المنتهية عند فحصها أو تُستبدل بالبيانات الجديدة. قد تُحفظ الصور التي عُرضت في ذاكرة التخزين المؤقت على الجهاز. قد تكون هذه المعلومات قديمة، وتتم مزامنتها عند نجاح الاتصال مجدداً. يمكنك إزالة النسخ المحلية بمسح بيانات التطبيق من إعدادات الجهاز. الاتصال وواتساب والبلاغات تحتاج إلى خدمة الاتصال المناسبة.'),
   PolicySection('بيانات الفنيين المنشورة',
     'عند طلب الانضمام، قد يرسل الفني إلى الإدارة اسمه ورقم هاتفه وتخصصه ومنطقة عمله ونبذة عن خدماته عبر واتساب. وبعد موافقة الإدارة وإذن الفني بالنشر، يمكن عرض اسمه وتخصصه ومنطقته ونبذة وتفاصيل العمل ورقم الهاتف أو واتساب والصورة وصور الأعمال إن توفرت. هذه المعلومات المنشورة متاحة لزوار الدليل، ويمكن مشاركتها من خلال زر المشاركة. لا ترسل معلومات حساسة غير لازمة للنشر.'),
+  PolicySection('طلب الانضمام كفني',
+    'عند إرسال النموذج، تُحفظ بيانات العمل والأرقام والصور في قائمة خاصة بالإدارة. لا تُنشر للزبائن إلا بعد مراجعة الإدارة وقبول الطلب. تتم إزالة النسخ المؤقتة للصور من الطلب عند قبوله أو رفضه. تظل بيانات الطلب ونتيجة المراجعة محفوظة لدى الإدارة. قد تتواصل الإدارة للتحقق من ملكية الرقم قبل النشر.'),
   PolicySection('البلاغات والاتصال بالخادم',
     'إذا اخترت الإبلاغ عن معلومات غير صحيحة، يرسل التطبيق معرّف الفني وسبب البلاغ المختار إلى قاعدة البيانات لمراجعة الإدارة. تُستخدم Supabase لاستضافة بيانات الدليل والإعلانات والبلاغات. وقد تسجل خدمات الاستضافة والاتصال سجلات تقنية مثل عنوان IP ووقت الطلب لأغراض تشغيل الخدمة وأمنها.'),
   PolicySection('تشخيص الأخطاء التقنية',
