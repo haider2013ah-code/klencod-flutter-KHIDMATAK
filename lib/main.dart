@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.26';
-const appReleaseBuild = 826;
+const appVersion = '8.27';
+const appReleaseBuild = 827;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2184,7 +2184,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         _availableUpdate=newer&&info.download!=null?info:null;
         _maintenanceMode=info.maintenanceMode;
         _maintenanceMessage=info.maintenanceMessage;
-        if(enteringMaintenance&&tab!=3)tab=0;
+        if(enteringMaintenance&&tab!=2&&tab!=4)tab=0;
         if(manual)_dismissedUpdateBuild=null;
       });
       // Close open directory routes when maintenance begins. This is a UI gate,
@@ -2520,14 +2520,23 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
     ));
   }
+  Widget techniciansHubPage()=>ListView(
+    key:const PageStorageKey<String>('technicians-hub'),
+    padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
+      const JoinTechnicianCard(),
+      const SizedBox(height:16),
+      SettingsSection(title:'طلبات الفنيين',children:[
+        const ApplicationTrackingCard(),
+        SettingsRow(icon:Icons.edit_note_rounded,title:'إدارة ملف الفني',
+          subtitle:'تعديل البيانات ومعرض الأعمال',
+          onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>const ApplicationTrackingPage(manage:true)))),
+      ]),
+    ],
+  );
   Widget settingsPage()=>ListView(
     key:const PageStorageKey<String>('compact-settings'),
     padding:const EdgeInsets.fromLTRB(16,3,16,18),children:[
-      const SettingsSection(title:'للفنيين',children:[
-        JoinTechnicianCard(),
-        ApplicationTrackingCard(),
-      ]),
-      const SizedBox(height:14),
       SettingsSection(title:'تفضيلات التطبيق',children:[
         SettingsAppearance(mode:widget.mode,onMode:widget.onMode),
         SettingsRow(icon:Icons.location_on_outlined,title:'المنطقة',
@@ -2565,7 +2574,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ],
   );
   @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
+    appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(CircleNav.labels[tab]),actions:[
       ValueListenableBuilder<NoticeInbox>(valueListenable:_noticeInbox,builder:(context,state,_)=>
         IconButton(tooltip:state.unread>0?'الإشعارات: ${state.unread} جديدة':'الإشعارات',
           onPressed:openNotices,icon:Stack(clipBehavior:Clip.none,children:[
@@ -2581,11 +2590,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
         tooltip:'تحديث البيانات',onPressed:_refreshingDirectory?null:load,icon:_refreshingDirectory?const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.refresh_rounded))),
     ]),
-    // Settings remain accessible when maintenance or a network error is active.
-    body:tab==3&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
+    // Preferences and technician entry points remain available when the
+    // public directory is unavailable; all existing server checks still apply.
+    body:tab==4&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
+      :tab==2&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?techniciansHubPage()
       :_maintenanceMode?MaintenancePage(
         message:_maintenanceMessage,checking:_checkingUpdate,
-        onRetry:()=>checkForUpdate(maintenanceRetry:true),onSettings:()=>selectTab(3),
+        onRetry:()=>checkForUpdate(maintenanceRetry:true),onSettings:()=>selectTab(4),
       )
       :loading||!_serviceStatusKnown?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
@@ -2602,8 +2613,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
       const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
-    ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
-    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(18,4,18,6),child:CircleNav(index:tab,onSelect:selectTab))),
+    ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),techniciansHubPage(),favoritesPage(),settingsPage()]),
+    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(12,4,12,6),child:CircleNav(index:tab,onSelect:selectTab))),
   );
 }
 
@@ -2735,11 +2746,32 @@ class MaintenancePage extends StatelessWidget {
 // Only an authorized review can publish a technician.
 class JoinTechnicianCard extends StatelessWidget {
   const JoinTechnicianCard({super.key});
-  @override Widget build(BuildContext context)=>SettingsRow(
-    icon:Icons.person_add_alt_1_rounded,title:'انضم كفني',
-    onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
-      builder:(_)=>const TechnicianApplicationPage())),
-  );
+  @override Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    return Container(
+      padding:const EdgeInsets.all(16),decoration:panelDecoration(context,radius:20),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(children:[
+          Container(width:54,height:54,decoration:BoxDecoration(
+            color:accentWash(context),borderRadius:BorderRadius.circular(15)),
+            child:Icon(Icons.person_add_alt_1_rounded,size:29,color:accentColor(context))),
+          const SizedBox(width:12),
+          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+            Text('انضم إلى خدماتك',style:theme.textTheme.titleLarge),
+            const SizedBox(height:4),
+            Text('اعرض خدماتك بعد مراجعة الإدارة.',
+              style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ])),
+        ]),
+        const SizedBox(height:16),
+        FilledButton.icon(
+          onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>const TechnicianApplicationPage())),
+          icon:const Icon(Icons.person_add_alt_1_rounded),
+          label:const Text('انضم كفني')),
+      ]),
+    );
+  }
 }
 
 // A random 128-bit tracking capability. It is not a public request number.
@@ -2797,6 +2829,7 @@ class ApplicationTrackingCard extends StatelessWidget{
   const ApplicationTrackingCard({super.key});
   @override Widget build(BuildContext context)=>SettingsRow(
     icon:Icons.track_changes_rounded,title:'متابعة طلب الانضمام',
+    subtitle:'تحقق من حالة الطلب',
     onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
       builder:(_)=>const ApplicationTrackingPage())),
   );
@@ -2834,7 +2867,8 @@ class ApplicationTrackingCodeCard extends StatelessWidget{
 
 class ApplicationTrackingPage extends StatefulWidget{
   final String? initialCode;
-  const ApplicationTrackingPage({super.key,this.initialCode});
+  final bool manage;
+  const ApplicationTrackingPage({super.key,this.initialCode,this.manage=false});
   @override State<ApplicationTrackingPage> createState()=>_ApplicationTrackingPageState();
 }
 class _ApplicationTrackingPageState extends State<ApplicationTrackingPage>{
@@ -2976,13 +3010,13 @@ class _ApplicationTrackingPageState extends State<ApplicationTrackingPage>{
   @override Widget build(BuildContext context){
     final code=normalizeApplicationTrackingCode(controller.text);
     final theme=Theme.of(context);
-    return Scaffold(appBar:AppBar(title:const Text('متابعة الطلب')),
+    return Scaffold(appBar:AppBar(title:Text(widget.manage?'إدارة ملف الفني':'متابعة الطلب')),
       body:SafeArea(child:ListView(padding:const EdgeInsets.all(16),children:[
         Container(padding:const EdgeInsets.all(16),decoration:panelDecoration(context,radius:20),
           child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
             Text('رمز المتابعة',style:theme.textTheme.titleMedium),
             const SizedBox(height:6),
-            Text('أدخل الرمز الذي حصلت عليه بعد إرسال طلب الانضمام.',style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+            Text(widget.manage?'أدخل رمز متابعة طلبك المقبول لإدارة الملف.':'أدخل الرمز الذي حصلت عليه بعد إرسال طلب الانضمام.',style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
             const SizedBox(height:14),
             if(loadingSaved)const LinearProgressIndicator(),
             if(savedCodes.length>1)...[
@@ -3003,7 +3037,7 @@ class _ApplicationTrackingPageState extends State<ApplicationTrackingPage>{
             FilledButton.icon(onPressed:busy?null:check,
               icon:checking?const SizedBox(width:18,height:18,child:CircularProgressIndicator(strokeWidth:2)):
                 const Icon(Icons.refresh_rounded),
-              label:Text(checking?'جارٍ التحقق…':'تحديث الحالة')),
+              label:Text(checking?'جارٍ التحقق…':widget.manage?'التحقق من الرمز':'تحديث الحالة')),
             if(error!=null)...[
               const SizedBox(height:12),
               Text(error!,textAlign:TextAlign.center,style:TextStyle(color:theme.colorScheme.error)),
@@ -3268,7 +3302,7 @@ class _TechnicianApplicationPageState extends State<TechnicianApplicationPage>{
           if(trackingCode!=null)ApplicationTrackingCodeCard(code:trackingCode!),
           const SizedBox(height:14),
           FilledButton.icon(onPressed:openTracking,icon:const Icon(Icons.track_changes_rounded),label:const Text('متابعة حالة الطلب')),
-          OutlinedButton(onPressed:()=>Navigator.pop(context),child:const Text('العودة إلى الإعدادات')),
+          OutlinedButton(onPressed:()=>Navigator.pop(context),child:const Text('العودة إلى صفحة الفنيين')),
           support(),
         ]):Form(key:form,child:ListView(padding:const EdgeInsets.all(16),children:[
           Row(children:[
@@ -3718,29 +3752,55 @@ class CircleNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onSelect;
   const CircleNav({super.key,required this.index,required this.onSelect});
-  static const icons=[Icons.home_outlined,Icons.grid_view_outlined,Icons.favorite_border_rounded,Icons.settings_outlined];
-  static const labels=['الرئيسية','الخدمات','المفضلة','الإعدادات'];
-  @override Widget build(BuildContext context)=>Container(
-    height:56,padding:const EdgeInsets.symmetric(horizontal:9),
-    decoration:BoxDecoration(
-      color:isNight(context)?darkSurface:Colors.white,
-      borderRadius:BorderRadius.circular(40),
-      border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
-      boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
-        blurRadius:20,offset:const Offset(0,6))]),
-    child:LayoutBuilder(builder:(context,c){
-      final slot=c.maxWidth/4;
-      final diameter=slot<46?slot-4:44.0;
-      return Stack(alignment:Alignment.center,children:[
-        AnimatedPositioned(duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),curve:Curves.easeInOutCubic,
-          right:slot*index+(slot-diameter)/2,top:(54-diameter)/2,width:diameter,height:diameter,
-          child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
-        Row(textDirection:TextDirection.rtl,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
-          child:Tooltip(message:labels[i],child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-            child:SizedBox(height:54,child:Icon(icons[i],size:24,color:i==index?ink:subtleText(context))))))))),
-      ]);
-    }),
-  );
+  static const icons=[Icons.home_outlined,Icons.grid_view_outlined,
+    Icons.handyman_outlined,Icons.favorite_border_rounded,Icons.settings_outlined];
+  static const labels=['الرئيسية','الأقسام','للفنيين','المفضلة','الإعدادات'];
+  @override Widget build(BuildContext context){
+    const iconBand=44.0;
+    const labelSize=11.0;
+    final scaled=MediaQuery.textScalerOf(context).scale(labelSize);
+    final labelLines=scaled>14?2:1;
+    final labelHeight=(scaled*1.35*labelLines).ceilToDouble();
+    return Container(
+      height:iconBand+labelHeight+10,
+      padding:const EdgeInsets.symmetric(horizontal:5,vertical:4),
+      decoration:BoxDecoration(
+        color:isNight(context)?darkSurface:Colors.white,
+        borderRadius:BorderRadius.circular(36),
+        border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
+        boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
+          blurRadius:20,offset:const Offset(0,6))]),
+      child:LayoutBuilder(builder:(context,c){
+        final slot=c.maxWidth/icons.length;
+        final diameter=(slot-8).clamp(0.0,40.0).toDouble();
+        return Stack(alignment:Alignment.center,children:[
+          AnimatedPositioned(
+            duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),
+            curve:Curves.easeInOutCubic,
+            right:slot*index+(slot-diameter)/2,top:(iconBand-diameter)/2,
+            width:diameter,height:diameter,
+            child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
+          Row(textDirection:TextDirection.rtl,children:List.generate(icons.length,(i){
+            final selected=i==index;
+            return Expanded(child:Semantics(button:true,selected:selected,label:labels[i],
+              excludeSemantics:true,onTap:()=>onSelect(i),
+              child:Tooltip(message:labels[i],child:GestureDetector(
+                behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
+                child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+                  SizedBox(height:iconBand,child:Center(child:Icon(icons[i],size:24,
+                    color:selected?ink:subtleText(context)))),
+                  SizedBox(height:labelHeight,child:Center(child:Text(labels[i],
+                    textAlign:TextAlign.center,maxLines:labelLines,overflow:TextOverflow.ellipsis,
+                    style:TextStyle(fontSize:labelSize,fontWeight:selected?FontWeight.w700:FontWeight.w400,
+                      height:1.15,color:selected?accentColor(context):subtleText(context))))),
+                ]),
+              )),
+            ));
+          })),
+        ]);
+      }),
+    );
+  }
 }
 
 class CategoryPage extends StatefulWidget {
