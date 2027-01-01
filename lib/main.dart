@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.25';
-const appReleaseBuild = 825;
+const appVersion = '8.26';
+const appReleaseBuild = 826;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -892,6 +892,156 @@ class AppAnalytics {
   }
 }
 
+// Small consistent touch targets, adaptive brand colors and clear groups.
+class SettingsProgress extends StatelessWidget {
+  const SettingsProgress({super.key});
+  @override Widget build(BuildContext context)=>const SizedBox(
+    width:19,height:19,child:CircularProgressIndicator(strokeWidth:2));
+}
+class SettingsHeading extends StatelessWidget {
+  final String title;
+  const SettingsHeading(this.title,{super.key});
+  @override Widget build(BuildContext context)=>Padding(
+    padding:const EdgeInsetsDirectional.fromSTEB(3,0,3,7),
+    child:Text(title,style:Theme.of(context).textTheme.bodySmall?.copyWith(
+      color:accentColor(context),fontWeight:FontWeight.w700,fontSize:13)),
+  );
+}
+class SettingsSection extends StatelessWidget {
+  final String title;
+  final List<Widget> children;
+  const SettingsSection({super.key,required this.title,required this.children});
+  @override Widget build(BuildContext context)=>Column(
+    crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+      SettingsHeading(title),
+      Container(decoration:panelDecoration(context,radius:16),
+        clipBehavior:Clip.antiAlias,child:Material(color:Colors.transparent,
+          child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            for(var i=0;i<children.length;i++)...[
+              if(i>0)Divider(height:1,indent:12,endIndent:12,color:borderColor(context)),
+              children[i],
+            ],
+          ]))),
+    ],
+  );
+}
+class SettingsRow extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle,value;
+  final Widget? trailing;
+  final VoidCallback? onTap;
+  const SettingsRow({super.key,required this.icon,required this.title,this.subtitle,
+    this.value,this.trailing,this.onTap});
+  @override Widget build(BuildContext context){
+    final enabled=onTap!=null;
+    final theme=Theme.of(context);
+    return Semantics(button:true,enabled:enabled,child:InkWell(
+      onTap:onTap,child:ConstrainedBox(constraints:const BoxConstraints(minHeight:52),
+        child:Padding(padding:const EdgeInsets.symmetric(horizontal:12,vertical:8),child:Row(children:[
+          Container(width:34,height:34,decoration:BoxDecoration(
+            color:enabled?accentWash(context):theme.scaffoldBackgroundColor,
+            borderRadius:BorderRadius.circular(10)),
+            child:Icon(icon,color:enabled?accentColor(context):subtleText(context),size:20)),
+          const SizedBox(width:10),
+          Expanded(child:LayoutBuilder(builder:(context,box){
+            final titleWidget=Text(title,style:theme.textTheme.bodyMedium?.copyWith(
+              fontWeight:FontWeight.w700,color:enabled?theme.colorScheme.onSurface:subtleText(context)));
+            final small=theme.textTheme.bodySmall?.copyWith(color:subtleText(context),fontSize:11.5);
+            if(value!=null&&box.maxWidth>=180&&MediaQuery.textScalerOf(context).scale(12)<=17){
+              return Row(children:[
+                Expanded(child:titleWidget),const SizedBox(width:5),
+                Flexible(child:Text(value!,style:small,textAlign:TextAlign.end,overflow:TextOverflow.ellipsis,maxLines:2)),
+              ]);
+            }
+            return Column(mainAxisAlignment:MainAxisAlignment.center,
+              crossAxisAlignment:CrossAxisAlignment.start,children:[
+                titleWidget,
+                if(value!=null||subtitle!=null)...[
+                  const SizedBox(height:2),Text(value??subtitle!,style:small),
+                ],
+              ]);
+          })),
+          const SizedBox(width:8),
+          trailing??Icon(Icons.chevron_left_rounded,textDirection:TextDirection.ltr,size:20,color:subtleText(context)),
+        ])),
+      ),
+    ));
+  }
+}
+class SettingsAppearance extends StatelessWidget {
+  final ThemeMode mode;
+  final ValueChanged<ThemeMode> onMode;
+  const SettingsAppearance({super.key,required this.mode,required this.onMode});
+  Widget _choice(BuildContext context,ThemeMode option){
+    final selected=mode==option;
+    final fg=selected?Theme.of(context).colorScheme.onPrimary:accentColor(context);
+    final icon={ThemeMode.system:Icons.smartphone_rounded,ThemeMode.light:Icons.light_mode_outlined,
+      ThemeMode.dark:Icons.dark_mode_outlined}[option]!;
+    final label={ThemeMode.system:'تلقائي',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[option]!;
+    return Semantics(selected:selected,button:true,child:Material(
+      color:selected?accentColor(context):Theme.of(context).cardColor,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(11),
+        side:BorderSide(color:selected?accentColor(context):borderColor(context))),
+      clipBehavior:Clip.antiAlias,child:InkWell(onTap:()=>onMode(option),child:Padding(
+        padding:const EdgeInsets.symmetric(horizontal:4,vertical:9),
+        child:Column(mainAxisSize:MainAxisSize.min,children:[
+          Icon(icon,size:22,color:fg),const SizedBox(height:4),
+          Text(label,textAlign:TextAlign.center,style:TextStyle(
+            fontSize:12,fontWeight:FontWeight.w700,color:selected?fg:Theme.of(context).colorScheme.onSurface)),
+        ]),
+      )),
+    ));
+  }
+  @override Widget build(BuildContext context)=>Padding(
+    padding:const EdgeInsets.fromLTRB(12,10,12,11),child:Column(
+      crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(children:[
+          Icon(Icons.palette_outlined,color:accentColor(context),size:20),
+          const SizedBox(width:8),
+          Expanded(child:Text('المظهر',style:Theme.of(context).textTheme.bodyMedium?.copyWith(
+            fontWeight:FontWeight.w700))),
+        ]),
+        const SizedBox(height:8),
+        LayoutBuilder(builder:(context,box){
+          if(box.maxWidth<225||MediaQuery.textScalerOf(context).scale(12)>19){
+            return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+              for(var i=0;i<ThemeMode.values.length;i++)...[
+                if(i>0)const SizedBox(height:6),
+                _choice(context,ThemeMode.values[i]),
+              ],
+            ]);
+          }
+          return Row(children:[
+            for(var i=0;i<ThemeMode.values.length;i++)...[
+              if(i>0)const SizedBox(width:6),
+              Expanded(child:_choice(context,ThemeMode.values[i])),
+            ],
+          ]);
+        }),
+      ],
+    ),
+  );
+}
+class PrivacySettingsPage extends StatelessWidget {
+  const PrivacySettingsPage({super.key});
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:AppBar(title:const Text('الخصوصية والتشخيص')),
+    body:ListView(padding:const EdgeInsets.fromLTRB(16,8,16,18),children:[
+      SettingsSection(title:'الخصوصية',children:[
+        SettingsRow(icon:Icons.privacy_tip_outlined,title:'سياسة الخصوصية',
+          onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>const PolicyPage(privacy:true)))),
+      ]),
+      const SizedBox(height:14),
+      const SettingsHeading('خيارات البيانات'),
+      const HealthSettings(),
+      const SizedBox(height:9),
+      const AnalyticsSettings(),
+    ]),
+  );
+}
+
 class AnalyticsSettings extends StatefulWidget {
   const AnalyticsSettings({super.key});
   @override State<AnalyticsSettings> createState()=>_AnalyticsSettingsState();
@@ -906,8 +1056,10 @@ class _AnalyticsSettingsState extends State<AnalyticsSettings>{
     if(!ok)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر حفظ خيار الإحصائيات.')));
   }
   @override Widget build(BuildContext context)=>Container(
-    decoration:panelDecoration(context),
+    decoration:panelDecoration(context,radius:16),
     child:SwitchListTile(
+      contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
+      dense:true,
       secondary:Icon(Icons.bar_chart_rounded,color:accentColor(context)),
       title:const Text('إحصائيات الاستخدام'),
       subtitle:const Text('المساعدة في تحسين الخدمات عبر أعداد المشاهدات والنقرات دون معرّف للزبون.'),
@@ -938,19 +1090,22 @@ class _HealthSettingsState extends State<HealthSettings>{
       :'لم يؤكد الخادم استلام الاختبار. تحقق من الاتصال وملف SQL ثم حاول لاحقاً.')));
   }
   @override Widget build(BuildContext context)=>Container(
-    decoration:panelDecoration(context),child:Column(children:[
+    decoration:panelDecoration(context,radius:16),child:Column(children:[
       SwitchListTile(
+        contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
+        dense:true,
         secondary:Icon(Icons.health_and_safety_outlined,color:accentColor(context)),
         title:const Text('تشخيص التطبيق'),
         subtitle:const Text('إرسال رموز الأخطاء التقنية فقط للمساعدة في إصلاحها.'),
         value:AppHealth.enabled,onChanged:saving||testing?null:change),
       const Divider(height:1,indent:15,endIndent:15),
-      ListTile(leading:Icon(Icons.bug_report_outlined,color:accentColor(context)),
+      ListTile(dense:true,contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
+        leading:Icon(Icons.bug_report_outlined,color:accentColor(context)),
         title:const Text('إرسال تقرير اختبار'),
         subtitle:const Text('اختبار الاتصال بنظام رصد الأعطال دون إيقاف التطبيق'),
         enabled:AppHealth.enabled&&!testing&&!saving&&Directory.configured,
         trailing:testing?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
-          const Icon(Icons.chevron_left_rounded),
+          const Icon(Icons.chevron_left_rounded,textDirection:TextDirection.ltr),
         onTap:AppHealth.enabled&&!testing&&!saving&&Directory.configured?test:null),
     ]),
   );
@@ -2365,81 +2520,50 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
     ));
   }
-  Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
-    const JoinTechnicianCard(),
-    const SizedBox(height:12),
-    const ApplicationTrackingCard(),
-    const SizedBox(height:12),
-    const HealthSettings(),
-    const SizedBox(height:12),
-    const AnalyticsSettings(),
-    const SizedBox(height:12),
-    const ShareAppCard(),
-    const SizedBox(height:12),
-    Container(padding:const EdgeInsets.all(15),decoration:panelDecoration(context),child:Column(
-      crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Text('المظهر',style:Theme.of(context).textTheme.titleMedium),
-        const SizedBox(height:12),
-        Row(children:[
-          for(final m in ThemeMode.values)
-            Expanded(child:Padding(padding:const EdgeInsets.symmetric(horizontal:3),child:Material(
-              color:m==widget.mode?gold.withOpacity(.18):Colors.transparent,
-              borderRadius:BorderRadius.circular(12),clipBehavior:Clip.antiAlias,
-              child:InkWell(onTap:()=>widget.onMode(m),child:Container(
-                padding:const EdgeInsets.symmetric(vertical:13,horizontal:3),
-                decoration:BoxDecoration(borderRadius:BorderRadius.circular(12),border:Border.all(
-                  color:m==widget.mode?Theme.of(context).colorScheme.primary:borderColor(context))),
-                child:Column(children:[
-                  Icon({ThemeMode.system:Icons.smartphone_rounded,ThemeMode.light:Icons.light_mode_outlined,ThemeMode.dark:Icons.dark_mode_outlined}[m],
-                    color:Theme.of(context).colorScheme.primary,size:24),const SizedBox(height:5),
-                  Text({ThemeMode.system:'تلقائي',ThemeMode.light:'نهاري',ThemeMode.dark:'ليلي'}[m]!,style:const TextStyle(fontSize:12)),
-                ]),
-              )),
-            ))),
-        ]),
-      ],
-    )),
-    const SizedBox(height:12),
-    Container(decoration:panelDecoration(context),child:Column(children:[
-      ListTile(leading:const Icon(Icons.location_on_outlined),title:const Text('المنطقة'),
-        subtitle:Text(regionLabel(area)),trailing:const Icon(Icons.chevron_left_rounded),
-        enabled:!_maintenanceMode,onTap:_maintenanceMode?null:filterSheet),
-      const Divider(height:1,indent:15,endIndent:15),
-      ListTile(leading:const Icon(Icons.refresh_rounded),title:const Text('تحديث البيانات'),
-        subtitle:Text(_directory.value?.updatedAt==null?'لم يتم حفظ بيانات بعد':
-          'آخر تحديث: ${cachedDate(context,_directory.value!.updatedAt!)}'),
-        trailing:_refreshingDirectory?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2)):
-          const Icon(Icons.chevron_left_rounded),onTap:_refreshingDirectory?null:load),
-      const Divider(height:1,indent:15,endIndent:15),
-      ListTile(leading:Icon(Icons.system_update_alt_rounded,color:accentColor(context)),
-        title:Text(_availableUpdate==null?'التحقق من التحديثات':'يتوفر تحديث للتطبيق'),
-        subtitle:Text(_availableUpdate==null?'الإصدار الحالي $appVersion'
-            :'الإصدار الجديد ${_availableUpdate!.version}'),
-        trailing:_checkingUpdate
-            ?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2))
-            :const Icon(Icons.chevron_left_rounded),
-        onTap:_checkingUpdate?null:()=>checkForUpdate(manual:true)),
-    ])),
-    const SizedBox(height:12),
-    Container(decoration:panelDecoration(context),child:Column(children:[
-      ListTile(leading:Icon(Icons.privacy_tip_outlined,color:accentColor(context)),
-        title:const Text('سياسة الخصوصية'),
-        subtitle:const Text('البيانات وحماية الخصوصية'),
-        trailing:const Icon(Icons.chevron_left_rounded),
-        onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
-          builder:(_)=>const PolicyPage(privacy:true)))),
-      const Divider(height:1,indent:15,endIndent:15),
-      ListTile(leading:Icon(Icons.description_outlined,color:accentColor(context)),
-        title:const Text('شروط الاستخدام'),
-        subtitle:const Text('حقوق ومسؤوليات مستخدمي خدماتك'),
-        trailing:const Icon(Icons.chevron_left_rounded),
-        onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
-          builder:(_)=>const PolicyPage(privacy:false)))),
-    ])),
-    const SizedBox(height:12),
-    Container(decoration:panelDecoration(context),child:const ListTile(leading:BrandMark(),title:Text('عن خدماتك'),
-      subtitle:Text('دليل للتواصل المباشر مع الفنيين • الإصدار $appVersion'))),
-  ]);
+  Widget settingsPage()=>ListView(
+    key:const PageStorageKey<String>('compact-settings'),
+    padding:const EdgeInsets.fromLTRB(16,3,16,18),children:[
+      const SettingsSection(title:'للفنيين',children:[
+        JoinTechnicianCard(),
+        ApplicationTrackingCard(),
+      ]),
+      const SizedBox(height:14),
+      SettingsSection(title:'تفضيلات التطبيق',children:[
+        SettingsAppearance(mode:widget.mode,onMode:widget.onMode),
+        SettingsRow(icon:Icons.location_on_outlined,title:'المنطقة',
+          value:regionLabel(area),onTap:_maintenanceMode?null:filterSheet),
+        SettingsRow(icon:Icons.refresh_rounded,title:'تحديث البيانات',
+          subtitle:_directory.value?.updatedAt==null?'لم يتم حفظ بيانات بعد':
+            'آخر تحديث: ${cachedDate(context,_directory.value!.updatedAt!)}',
+          trailing:_refreshingDirectory?const SettingsProgress():null,
+          onTap:_refreshingDirectory?null:load),
+      ]),
+      const SizedBox(height:14),
+      SettingsSection(title:'عام',children:[
+        SettingsRow(icon:Icons.system_update_alt_rounded,
+          title:_availableUpdate==null?'التحقق من التحديثات':'يتوفر تحديث للتطبيق',
+          subtitle:_availableUpdate==null?null:'الإصدار الجديد ${_availableUpdate!.version}',
+          trailing:_checkingUpdate?const SettingsProgress():null,
+          onTap:_checkingUpdate?null:()=>checkForUpdate(manual:true)),
+        SettingsRow(icon:Icons.privacy_tip_outlined,title:'الخصوصية والتشخيص',
+          onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>const PrivacySettingsPage()))),
+        SettingsRow(icon:Icons.description_outlined,title:'شروط الاستخدام',
+          onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>const PolicyPage(privacy:false)))),
+        const ShareAppCard(),
+        SettingsRow(icon:Icons.info_outline_rounded,title:'عن خدماتك',
+          onTap:()=>showAboutDialog(context:context,applicationName:'خدماتك | KHIDMATAK',
+            applicationVersion:appVersion,applicationIcon:const BrandMark(size:46),
+            children:const [Text('دليل للتواصل المباشر مع الفنيين في شمال البصرة.')])),
+      ]),
+      const SizedBox(height:18),
+      const Center(child:BrandWordmark(fontSize:17)),
+      const SizedBox(height:3),
+      Center(child:Text('الإصدار $appVersion',
+        style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
+    ],
+  );
   @override Widget build(BuildContext context)=>Scaffold(
     appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(['الرئيسية','الخدمات','المفضلة','الإعدادات'][tab]),actions:[
       ValueListenableBuilder<NoticeInbox>(valueListenable:_noticeInbox,builder:(context,state,_)=>
@@ -2611,28 +2735,10 @@ class MaintenancePage extends StatelessWidget {
 // Only an authorized review can publish a technician.
 class JoinTechnicianCard extends StatelessWidget {
   const JoinTechnicianCard({super.key});
-  @override Widget build(BuildContext context)=>Container(
-    decoration:panelDecoration(context,radius:20),
-    padding:const EdgeInsets.all(16),
-    child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-      Row(children:[
-        Container(width:52,height:52,decoration:BoxDecoration(
-          color:accentWash(context),borderRadius:BorderRadius.circular(15),
-        ),child:Icon(Icons.person_add_alt_1_rounded,color:accentColor(context),size:27)),
-        const SizedBox(width:12),
-        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text('انضم إلى خدماتك',style:Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height:4),
-          Text('اعرض خدماتك بعد مراجعة الإدارة.',style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
-        ])),
-      ]),
-      const SizedBox(height:14),
-      FilledButton.icon(
-        onPressed:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const TechnicianApplicationPage())),
-        icon:const Icon(Icons.person_add_alt_1_rounded,size:21),
-        label:const Text('انضم كفني'),
-      ),
-    ]),
+  @override Widget build(BuildContext context)=>SettingsRow(
+    icon:Icons.person_add_alt_1_rounded,title:'انضم كفني',
+    onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+      builder:(_)=>const TechnicianApplicationPage())),
   );
 }
 
@@ -2689,25 +2795,10 @@ class ApplicationTrackingResult{
 
 class ApplicationTrackingCard extends StatelessWidget{
   const ApplicationTrackingCard({super.key});
-  @override Widget build(BuildContext context)=>Container(
-    decoration:panelDecoration(context,radius:20),
-    child:Material(color:Colors.transparent,borderRadius:BorderRadius.circular(20),child:InkWell(
-      borderRadius:BorderRadius.circular(20),
-      onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>const ApplicationTrackingPage())),
-      child:Padding(padding:const EdgeInsets.all(16),child:Row(children:[
-        Container(width:52,height:52,decoration:BoxDecoration(
-          color:accentWash(context),borderRadius:BorderRadius.circular(15),
-        ),child:Icon(Icons.track_changes_rounded,color:accentColor(context),size:27)),
-        const SizedBox(width:12),
-        Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-          Text('متابعة طلب الانضمام',style:Theme.of(context).textTheme.titleMedium),
-          const SizedBox(height:4),
-          Text('تحقق من حالة طلبك ونتيجة المراجعة.',style:Theme.of(context).textTheme.bodyMedium?.copyWith(color:subtleText(context))),
-        ])),
-        const SizedBox(width:8),
-        Icon(Icons.arrow_forward_ios_rounded,color:accentColor(context),size:20),
-      ]))),
-    ),
+  @override Widget build(BuildContext context)=>SettingsRow(
+    icon:Icons.track_changes_rounded,title:'متابعة طلب الانضمام',
+    onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
+      builder:(_)=>const ApplicationTrackingPage())),
   );
 }
 
@@ -3430,28 +3521,11 @@ class _ShareAppCardState extends State<ShareAppCard> {
       if(mounted)setState(()=>_sharing=false);
     }
   }
-  @override Widget build(BuildContext context)=>Container(
-    decoration:panelDecoration(context,radius:20),
-    child:Material(
-      color:Colors.transparent,
-      borderRadius:BorderRadius.circular(20),
-      clipBehavior:Clip.antiAlias,
-      child:Builder(builder:(tileContext)=>ListTile(
-        enabled:!_sharing,
-        onTap:_sharing?null:()=>_share(tileContext),
-        contentPadding:const EdgeInsets.symmetric(horizontal:16,vertical:8),
-        leading:Container(width:48,height:48,decoration:BoxDecoration(
-          color:accentWash(context),borderRadius:BorderRadius.circular(13),
-        ),child:Icon(Icons.share_outlined,color:accentColor(context),size:25)),
-        title:Text('شارك تطبيق خدماتك',style:Theme.of(context).textTheme.titleMedium),
-        subtitle:Text('مشاركة نبذة التطبيق ورابط التحميل الرسمي',
-          style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
-        trailing:_sharing
-          ?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2))
-          :const Icon(Icons.chevron_left_rounded),
-      )),
-    ),
-  );
+  @override Widget build(BuildContext context)=>Builder(builder:(tileContext)=>SettingsRow(
+    icon:Icons.share_outlined,title:'مشاركة التطبيق',
+    trailing:_sharing?const SettingsProgress():null,
+    onTap:_sharing?null:()=>_share(tileContext),
+  ));
 }
 
 // Legal information for the current directory workflow. Review with the
