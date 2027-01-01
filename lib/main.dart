@@ -1356,8 +1356,12 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
     }
     final render=_artworkKey.currentContext?.findRenderObject();
     if(render is! RenderBox||!render.attached||!render.hasSize){resetImpression();return;}
-    final viewport=RenderAbstractViewport.maybeOf(render);
-    if(viewport is! RenderBox||!viewport.attached||!viewport.hasSize){resetImpression();return;}
+    final viewportCandidate=RenderAbstractViewport.maybeOf(render);
+    if(viewportCandidate is! RenderBox){resetImpression();return;}
+    // RenderAbstractViewport and RenderBox are independent interfaces.
+    // After the checked cast, use only the RenderBox API for geometry.
+    final viewport=viewportCandidate as RenderBox;
+    if(!viewport.attached||!viewport.hasSize){resetImpression();return;}
     final bounds=render.localToGlobal(Offset.zero)&render.size;
     final viewportBounds=viewport.localToGlobal(Offset.zero)&viewport.size;
     final screen=Offset.zero&MediaQuery.sizeOf(context);
