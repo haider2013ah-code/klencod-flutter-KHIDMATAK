@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.21';
-const appReleaseBuild = 821;
+const appVersion = '8.22';
+const appReleaseBuild = 822;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -193,6 +193,38 @@ const defaultCategoryGroups=<String,String>{
   'locksmith':'general',
   'more':'general',
 };
+// Common local spellings help users find an existing service without
+// changing category IDs or adding invented services to the directory.
+const serviceSearchAliases=<String,String>{
+  'ac':'سبلت سبلتات مكيف مكيفات تبريد تكييف تكيف تكييفات تصليح سبلت',
+  'electric':'كهربائي كهرباء كهربائيات تأسيس كهرباء إنارة اناره',
+  'plumbing':'سباك سباكة صحيات صحي مجاري ماء مياه تسليك',
+  'carpentry':'نجار نجارة خشب أبواب ابواب مطابخ',
+  'paint':'صباغ صبغ صباغة دهان دهانات',
+  'cleaning':'تنظيف منظف تنظيف بيوت منازل',
+  'pests':'حشرات مبيدات رش مكافحة حشرات',
+  'washer':'غسالة غسالات مغسلة تصليح غسالات',
+  'cameras':'كامرات كاميرات كاميرا كامرة مراقبة سي سي تي في cctv',
+  'networks':'شبكات انترنت إنترنت نت واي فاي راوتر',
+  'solar':'شمسي شمسية الواح ألواح طاقة شمسية',
+  'construction':'بناء مقاول ترميم تشطيبات',
+  'metalwork':'حداد حدادة لحام حديد',
+  'moving':'نقل اثاث عفش',
+  'gardening':'حدائق بستان زراعة تنسيق حدائق',
+  'locksmith':'قفل اقفال أقفال مفاتيح مفتاح',
+};
+String directorySearchText(String value)=>normalizeRegion(value)
+  .toLowerCase().replaceAll('ى','ي').replaceAll('ؤ','و').replaceAll('ئ','ي');
+List<String> directorySearchTerms(String value)=>directorySearchText(value)
+  .split(RegExp(r'\s+')).where((term)=>term.isNotEmpty).toList();
+bool matchesDirectoryTerms(String value,List<String> terms){
+  if(terms.isEmpty)return true;
+  final normalized=directorySearchText(value);
+  return terms.every((term)=>normalized.contains(term));
+}
+String categorySearchKeywords(ServiceCategory c)=>
+  '${c.name} ${c.description} ${serviceGroups[c.group]??''} '
+  '${serviceSearchAliases[c.id]??serviceSearchAliases[c.icon]??''}';
 const defaultHomeRanks=<String,int>{
   'ac':1,
   'electric':2,
@@ -1959,7 +1991,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   bool inRegion(Technician t)=>isNorthBasraRegion(t.province,t.area)&&
     (area==allAreas||northBasraArea(t.area)==area);
-  bool matches(Technician t)=>query.trim().isEmpty||'${t.name} ${t.description} ${categoryName(t.categoryId)} ${t.area}'.contains(query.trim());
   String categoryName(String id){
     for(final c in categories){if(c.id==id)return c.name;}return 'خدمات أخرى';
   }
@@ -2071,9 +2102,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       },
     );
   });
-  List<ServiceCategory> get matchingCategories=>categories.where((c)=>'${c.name} ${c.description}'.toLowerCase().contains(query.trim().toLowerCase())).toList();
   Widget homePage(){
-    final results=query.trim().isEmpty?<Technician>[]:technicians.where((t)=>inRegion(t)&&matches(t)).toList();
+    final terms=directorySearchTerms(query);
+    final categoryKeywords={for(final c in categories)c.id:categorySearchKeywords(c)};
+    final matchingCategories=terms.isEmpty?<ServiceCategory>[]:categories
+      .where((c)=>matchesDirectoryTerms(categoryKeywords[c.id]??'',terms)).toList();
+    final results=terms.isEmpty?<Technician>[]:technicians.where((t)=>inRegion(t)&&
+      matchesDirectoryTerms('فني ${t.name} ${t.description} ${t.area} ${categoryKeywords[t.categoryId]??''}',terms)).toList();
     return RefreshIndicator(onRefresh:load,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,3,16,16),
     children:[
@@ -2084,7 +2119,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
         const SizedBox(height:12),
       ],
-      if(ads.any((ad)=>ad.placement=='slider') && query.trim().isEmpty)...[
+      if(ads.any((ad)=>ad.placement=='slider') && terms.isEmpty)...[
         if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
           child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
         AdBento(ads:ads,enabled:tab==0),
@@ -2098,7 +2133,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
           suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},icon:const Icon(Icons.close)))),
       const SizedBox(height:15),
-      if(query.trim().isEmpty)...[
+      if(terms.isEmpty)...[
         const SectionLabel('الخدمات الأساسية'),const SizedBox(height:9),categoriesGrid(homeCategories,showAll:true),
       ]else...[
         const SectionLabel('نتائج البحث'),const SizedBox(height:12),
@@ -2110,57 +2145,75 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     ],
   ));
   }
-  Widget serviceRow(ServiceCategory c)=>ListTile(
-    contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:7),
-    leading:ServiceMark(code:c.icon,size:42),
-    title:Text(c.name,style:const TextStyle(fontWeight:FontWeight.w700)),
-    subtitle:c.description.isEmpty?null:Text(c.description,maxLines:2,overflow:TextOverflow.ellipsis,
+  Widget serviceRow(ServiceCategory c,int count)=>ListTile(
+    contentPadding:const EdgeInsets.symmetric(horizontal:13,vertical:3),
+    leading:ServiceMark(code:c.icon,size:40),
+    title:Text(c.name,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),
+    subtitle:Text(count==0?'لا يوجد فنيون حالياً':'$count فني',
       style:TextStyle(color:subtleText(context),fontSize:12)),
-    trailing:Icon(Icons.chevron_left_rounded,color:accentColor(context)),onTap:()=>openCategory(c),
+    trailing:Icon(Icons.chevron_left_rounded,size:22,color:accentColor(context)),
+    onTap:(){FocusManager.instance.primaryFocus?.unfocus();openCategory(c);},
   );
-  Widget groupPanel(String key,List<ServiceCategory> items)=>Container(
-    margin:const EdgeInsets.only(bottom:10),decoration:panelDecoration(context,radius:19),clipBehavior:Clip.antiAlias,
+  Widget groupPanel(String key,List<ServiceCategory> items,Map<String,int> counts)=>Container(
+    margin:const EdgeInsets.only(bottom:9),decoration:panelDecoration(context,radius:16),clipBehavior:Clip.antiAlias,
     child:ExpansionTile(
       key:PageStorageKey<String>('services-group-$key'),
-      tilePadding:const EdgeInsets.symmetric(horizontal:14,vertical:8),
-      childrenPadding:const EdgeInsets.only(bottom:5),
+      tilePadding:const EdgeInsets.symmetric(horizontal:12,vertical:3),
+      childrenPadding:const EdgeInsets.only(bottom:3),
       shape:const Border(),collapsedShape:const Border(),
-      leading:Container(width:48,height:48,decoration:BoxDecoration(
-        color:accentWash(context),borderRadius:BorderRadius.circular(14)),
-        child:Icon(groupMarks[key],size:25,color:accentColor(context))),
-      title:Text(serviceGroups[key]!,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w800)),
-      subtitle:Text('${items.length} أقسام',style:TextStyle(color:subtleText(context),fontSize:12)),
+      leading:Container(width:42,height:42,decoration:BoxDecoration(
+        color:accentWash(context),borderRadius:BorderRadius.circular(12)),
+        child:Icon(groupMarks[key],size:23,color:accentColor(context))),
+      title:Text(serviceGroups[key]!,style:Theme.of(context).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+      subtitle:Text('${items.length} خدمات • ${items.fold<int>(0,(sum,c)=>sum+(counts[c.id]??0))} فني',
+        style:TextStyle(color:subtleText(context),fontSize:12)),
       iconColor:accentColor(context),collapsedIconColor:subtleText(context),
       children:[
         Divider(height:1,color:borderColor(context)),
         for(var i=0;i<items.length;i++)...[
-          if(i>0)Divider(height:1,indent:16,endIndent:16,color:borderColor(context)),
-          serviceRow(items[i]),
+          if(i>0)Divider(height:1,indent:12,endIndent:12,color:borderColor(context)),
+          serviceRow(items[i],counts[items[i].id]??0),
         ],
       ],
     ),
   );
   Widget servicesPage(){
-    final q=serviceQuery.trim().toLowerCase();
-    final matches=categories.where((c)=>'${c.name} ${c.description} ${serviceGroups[c.group]}'.toLowerCase().contains(q)).toList();
+    final terms=directorySearchTerms(serviceQuery);
+    final matches=categories.where((c)=>matchesDirectoryTerms(categorySearchKeywords(c),terms)).toList();
+    // Count published directory entries in the selected region locally.
+    // Includes no new network requests. Zero-count services remain browsable.
+    final counts=<String,int>{};
+    for(final tech in technicians){
+      if(inRegion(tech))counts.update(tech.categoryId,(value)=>value+1,ifAbsent:()=>1);
+    }
     return RefreshIndicator(onRefresh:load,child:ListView(
-      physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+      key:const PageStorageKey<String>('all-services-list'),
+      keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
+      physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,3,16,16),children:[
         CachedDirectoryNotice(snapshot:_directory.value),
-        locationPanel(),const SizedBox(height:14),
-        TextField(controller:serviceSearch,onChanged:(value)=>setState(()=>serviceQuery=value),
-          decoration:InputDecoration(hintText:'ابحث عن خدمة',prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
-            suffixIcon:serviceQuery.isEmpty?null:IconButton(onPressed:(){serviceSearch.clear();setState(()=>serviceQuery='');},icon:const Icon(Icons.close)))),
-        const SizedBox(height:20),
-        SectionLabel(q.isEmpty?'جميع الخدمات':'نتائج البحث',trailing:Text('${matches.length} قسم',
-          style:TextStyle(color:subtleText(context),fontSize:12))),const SizedBox(height:12),
+        locationPanel(),const SizedBox(height:9),
+        TextField(controller:serviceSearch,
+          style:const TextStyle(fontSize:14.5),
+          textInputAction:TextInputAction.search,
+          onChanged:(value)=>setState(()=>serviceQuery=value),
+          decoration:InputDecoration(hintText:'ابحث عن خدمة',
+            contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
+            prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),
+            prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+            suffixIcon:serviceQuery.isEmpty?null:IconButton(tooltip:'مسح البحث',
+              onPressed:(){serviceSearch.clear();setState(()=>serviceQuery='');},icon:const Icon(Icons.close)))),
+        const SizedBox(height:15),
+        SectionLabel(terms.isEmpty?'جميع الخدمات':'نتائج البحث',trailing:Text('${matches.length} قسم',
+          style:TextStyle(color:subtleText(context),fontSize:12))),const SizedBox(height:9),
         if(matches.isEmpty)const EmptyState(text:'لا توجد أقسام مطابقة'),
-        if(q.isEmpty)for(final key in serviceGroups.keys)
+        if(terms.isEmpty)for(final key in serviceGroups.keys)
           if(matches.any((c)=>c.group==key))
-            groupPanel(key,matches.where((c)=>c.group==key).toList()),
-        if(q.isNotEmpty&&matches.isNotEmpty)Container(decoration:panelDecoration(context),child:Column(children:[
+            groupPanel(key,matches.where((c)=>c.group==key).toList(),counts),
+        if(terms.isNotEmpty&&matches.isNotEmpty)Container(decoration:panelDecoration(context,radius:16),
+          clipBehavior:Clip.antiAlias,child:Column(children:[
           for(var i=0;i<matches.length;i++)...[
-            if(i>0)Divider(height:1,indent:16,endIndent:16,color:borderColor(context)),
-            serviceRow(matches[i]),
+            if(i>0)Divider(height:1,indent:12,endIndent:12,color:borderColor(context)),
+            serviceRow(matches[i],counts[matches[i].id]??0),
           ],
         ])),
       ],
@@ -3510,9 +3563,11 @@ class _CategoryPageState extends State<CategoryPage>{
         child:EmptyState(text:'القسم غير متاح حالياً. عد إلى الصفحة الرئيسية لتحديث البيانات.')));
     }
     final category=snapshot.categories.firstWhere((c)=>c.id==widget.category.id);
+    final terms=directorySearchTerms(query);
+    final keywords=categorySearchKeywords(category);
     final results=all.where((t)=>isNorthBasraRegion(t.province,t.area)&&
       (area==allAreas||northBasraArea(t.area)==area)&&
-      '${t.name} ${t.description}'.contains(query.trim())).toList();
+      matchesDirectoryTerms('فني ${t.name} ${t.description} ${t.area} $keywords',terms)).toList();
     return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
       CachedDirectoryNotice(snapshot:snapshot),
       Container(padding:const EdgeInsets.all(13),decoration:panelDecoration(context),child:Row(children:[
