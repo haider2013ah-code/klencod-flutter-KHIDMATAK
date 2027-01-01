@@ -5,6 +5,7 @@ import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher;
 import 'package:flutter/foundation.dart' show kReleaseMode, compute;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -112,8 +113,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.16';
-const appReleaseBuild = 816;
+const appVersion = '8.17';
+const appReleaseBuild = 817;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -662,6 +663,95 @@ class AppHealth {
   }
 }
 
+// Anonymous engagement statistics: only the action and published record ID.
+// In-memory queue, bounded and best effort. Never delays call/WhatsApp,
+// never retries an ambiguous write, and never collects a visitor identifier.
+class AppAnalytics {
+  static const _codes=<String>{'ad_view','ad_click','tech_view','phone_click','whatsapp_click','category_view'};
+  static const _key='khidmatak.analytics.enabled.v1';
+  static SharedPreferences? _prefs;
+  static bool enabled=true;
+  static bool _sending=false;
+  static Timer? _timer;
+  static DateTime? _retryAt;
+  static final _pending=<String,Map<String,String>>{};
+  static final _last=<String,DateTime>{};
+  static void init(SharedPreferences prefs){
+    _prefs=prefs;
+    enabled=prefs.getBool(_key)??true;
+  }
+  static Future<bool> setEnabled(bool value) async {
+    enabled=value;
+    if(!value){_timer?.cancel();_timer=null;_pending.clear();_last.clear();}
+    try{return await _prefs?.setBool(_key,value)??false;}catch(_){return false;}
+  }
+  static void record(String event,String id,{bool immediate=false}){
+    if(!enabled||!Directory.configured||!_codes.contains(event)||id.isEmpty||
+      id.length>128||id.startsWith('demo-'))return;
+    final now=DateTime.now(),key='$event|$id';
+    final cooldown=Duration(seconds:event=='ad_view'?60:event.endsWith('_click')?10:30);
+    _last.removeWhere((_,time)=>now.difference(time)>const Duration(minutes:2));
+    final last=_last[key];
+    if(last!=null&&now.difference(last)<cooldown)return;
+    if(_last.length>=512||_pending.length>=48||_retryAt?.isAfter(now)==true)return;
+    _last[key]=now;
+    _pending[key]={'event':event,'id':id};
+    if(immediate||_pending.length>=16){unawaited(flush());}
+    else{_schedule();}
+  }
+  static void _schedule(){
+    if(!enabled||_timer!=null||_pending.isEmpty)return;
+    _timer=Timer(const Duration(seconds:12),(){
+      _timer=null;unawaited(flush());
+    });
+  }
+  static Future<void> flush() async {
+    if(!enabled||_sending||_pending.isEmpty||!Directory.configured)return;
+    if(_retryAt?.isAfter(DateTime.now())==true){_pending.clear();return;}
+    _timer?.cancel();_timer=null;
+    _sending=true;
+    final keys=_pending.keys.take(16).toList();
+    final batch=[for(final key in keys)_pending.remove(key)!];
+    try{
+      final r=await http.post(Directory.endpoint('rpc/khidmatak_record_analytics'),
+        headers:Directory.headers,body:jsonEncode({'p_events':batch}))
+        .timeout(const Duration(seconds:6));
+      if(r.statusCode!=200){
+        _retryAt=DateTime.now().add(Duration(minutes:r.statusCode==404?15:2));
+        _pending.clear();
+      }
+    }catch(_){
+      // Dropping unsent data is intentional; a timeout may follow a commit.
+      _retryAt=DateTime.now().add(const Duration(minutes:2));_pending.clear();
+    }finally{
+      _sending=false;_schedule();
+    }
+  }
+}
+
+class AnalyticsSettings extends StatefulWidget {
+  const AnalyticsSettings({super.key});
+  @override State<AnalyticsSettings> createState()=>_AnalyticsSettingsState();
+}
+class _AnalyticsSettingsState extends State<AnalyticsSettings>{
+  bool saving=false;
+  Future<void> change(bool value) async {
+    setState(()=>saving=true);
+    final ok=await AppAnalytics.setEnabled(value);
+    if(!mounted)return;
+    setState(()=>saving=false);
+    if(!ok)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر حفظ خيار الإحصائيات.')));
+  }
+  @override Widget build(BuildContext context)=>Container(
+    decoration:panelDecoration(context),
+    child:SwitchListTile(
+      secondary:Icon(Icons.bar_chart_rounded,color:accentColor(context)),
+      title:const Text('إحصائيات الاستخدام'),
+      subtitle:const Text('المساعدة في تحسين الخدمات عبر أعداد المشاهدات والنقرات دون معرّف للزبون.'),
+      value:AppAnalytics.enabled,onChanged:saving?null:change),
+  );
+}
+
 class HealthSettings extends StatefulWidget {
   const HealthSettings({super.key});
   @override State<HealthSettings> createState()=>_HealthSettingsState();
@@ -707,6 +797,7 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   final prefs = await SharedPreferences.getInstance();
   AppHealth.init(prefs);
+  AppAnalytics.init(prefs);
   FlutterError.onError=(details){
     if(!kReleaseMode)FlutterError.presentError(details);
     AppHealth.record('flutter_ui');
@@ -1236,7 +1327,11 @@ class AdCarousel extends StatefulWidget {
 }
 class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
   late final PageController controller;
-  Timer? timer;
+  Timer? timer, impressionTimer;
+  final _artworkKey=GlobalKey();
+  String? _visibleAd;
+  DateTime? _visibleSince;
+  bool _counted=false;
   int current=0;
   bool touching=false;
   bool userPaused=false;
@@ -1248,6 +1343,35 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     resumed=WidgetsBinding.instance.lifecycleState==null||
       WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
+    // The timer does not fetch anything. It samples only the currently
+    // displayed banner, including single ads and paused carousels.
+    impressionTimer=Timer.periodic(const Duration(milliseconds:500),(_)=>sampleImpression());
+  }
+  void resetImpression(){_visibleAd=null;_visibleSince=null;_counted=false;}
+  void sampleImpression(){
+    if(!mounted||!widget.enabled||!resumed||!AppAnalytics.enabled||
+      widget.ads.isEmpty||ModalRoute.of(context)?.isCurrent!=true||
+      (controller.hasClients&&controller.position.isScrollingNotifier.value)){
+      resetImpression();return;
+    }
+    final render=_artworkKey.currentContext?.findRenderObject();
+    if(render is! RenderBox||!render.attached||!render.hasSize){resetImpression();return;}
+    final viewport=RenderAbstractViewport.maybeOf(render);
+    if(viewport is! RenderBox||!viewport.attached||!viewport.hasSize){resetImpression();return;}
+    final bounds=render.localToGlobal(Offset.zero)&render.size;
+    final viewportBounds=viewport.localToGlobal(Offset.zero)&viewport.size;
+    final screen=Offset.zero&MediaQuery.sizeOf(context);
+    final intersection=bounds.intersect(viewportBounds).intersect(screen);
+    if(bounds.isEmpty||intersection.isEmpty||!bounds.isFinite||!intersection.isFinite||
+      intersection.width*intersection.height<bounds.width*bounds.height*.5){
+      resetImpression();return;
+    }
+    final ad=widget.ads[current%widget.ads.length];
+    final now=DateTime.now();
+    if(_visibleAd!=ad.id){_visibleAd=ad.id;_visibleSince=now;_counted=false;return;}
+    if(!_counted&&_visibleSince!=null&&now.difference(_visibleSince!)>=const Duration(seconds:1)){
+      _counted=true;AppAnalytics.record('ad_view',ad.id);
+    }
   }
   @override void didChangeDependencies(){
     super.didChangeDependencies();
@@ -1259,7 +1383,7 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
     if(oldWidget.enabled!=widget.enabled||oldWidget.interval!=widget.interval)restart();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
-    resumed=state==AppLifecycleState.resumed;restart();
+    resumed=state==AppLifecycleState.resumed;resetImpression();restart();
   }
   void restart(){
     timer?.cancel();timer=null;
@@ -1271,7 +1395,7 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
     });
   }
   void togglePause(){setState(()=>userPaused=!userPaused);restart();}
-  @override void dispose(){timer?.cancel();controller.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  @override void dispose(){timer?.cancel();impressionTimer?.cancel();controller.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
   // All disclosure, navigation indicators, and pause controls live in
   // a separate footer below the artwork, never on top of the ad image.
   Widget footer(BuildContext context,bool many){
@@ -1318,14 +1442,14 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
     if(widget.ads.isEmpty)return const SizedBox.shrink();
     final many=widget.ads.length>1;
     return Column(children:[
-      Expanded(child:ClipRRect(borderRadius:BorderRadius.circular(17),child:many
+      Expanded(child:ClipRRect(key:_artworkKey,borderRadius:BorderRadius.circular(17),child:many
         ?Listener(
           onPointerDown:(_){touching=true;restart();},
           onPointerUp:(_){touching=false;restart();},
           onPointerCancel:(_){touching=false;restart();},
           child:PageView.builder(
             controller:controller,physics:const PageScrollPhysics(),
-            onPageChanged:(i)=>setState(()=>current=i%widget.ads.length),
+            onPageChanged:(i){resetImpression();setState(()=>current=i%widget.ads.length);},
             itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],
               golden:widget.golden,isSlider:widget.main),
           ),
@@ -1341,6 +1465,7 @@ class AdTile extends StatelessWidget {
   const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false});
   Future<void> open(BuildContext context) async{
     final target=ad.target;if(target==null)return;
+    AppAnalytics.record('ad_click',ad.id,immediate:true);
     try{
       if(!await launchUrl(target,mode:LaunchMode.externalApplication))throw Exception();
     }catch(_){
@@ -2009,6 +2134,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     const ApplicationTrackingCard(),
     const SizedBox(height:12),
     const HealthSettings(),
+    const SizedBox(height:12),
+    const AnalyticsSettings(),
     const SizedBox(height:12),
     const ShareAppCard(),
     const SizedBox(height:12),
@@ -3134,8 +3261,10 @@ const privacySections=<PolicySection>[
     'يمكن للفني المقبول استخدام رمز المتابعة الخاص به لطلب تعديل بيانات الملف أو إيقاف عرضه أو إعادته. يجب الحفاظ على سرية الرمز. تُحفظ التعديلات والصور الجديدة في طلب خاص إلى حين مراجعته، ولا تتغير البيانات المنشورة قبل موافقة الإدارة بعد التحقق من ملكية الملف. يمكن متابعة حالة الطلب وسبب رفضه من التطبيق.'),
   PolicySection('الحماية من إساءة الاستخدام',
     'تُطبّق حدود على الطلبات العامة والبلاغات في خادم الدليل. تُستخدم مؤشرات اتصال مجزأة ومؤقتة لقياس كثافة الطلبات، دون تخزين عنوان الاتصال الخام في عدادات الحماية. هذه العدادات ليست سجلاً لمتابعة سلوك الزبائن أو إحصاءات للفنيين.'),
+  PolicySection('إحصائيات الاستخدام',
+    'تُرسل الإحصائيات نوع الإجراء ومعرّف الإعلان أو الفني أو القسم المنشور فقط، بهدف معرفة أعداد المشاهدات وفتح الملفات وضغطات التواصل. لا تُرسل أسماء الزبائن أو أرقامهم أو نصوص البحث أو الرسائل أو معرّفات أجهزتهم. تُحفظ العدادات اليومية المجمّعة في قاعدة البيانات، وتزال الأيام الأقدم من 90 يوماً عند استقبال دفعات جديدة. يمكن تعطيل الإحصائيات من الإعدادات؛ تحذف الدفعات المحلية المعلقة، وقد يكمل طلب بدأ قبل الإيقاف. لا تعني ضغطة التواصل نجاح مكالمة أو إرسال رسالة. سجلات الاتصال والحماية التقنية منفصلة.'),
   PolicySection('المشاركة والروابط الخارجية',
-    'عند اختيار الاتصال أو واتساب أو مشاركة المحتوى أو فتح إعلان خارجي، ينتقل التحكم إلى التطبيق أو الموقع الذي تختاره. يخضع استخدام هذه الخدمات الخارجية لسياسات مزوديها. وقد تُحمّل الصور والإعلانات من خوادم خارجية تستقبل بيانات الاتصال التقنية. لا يضيف الإصدار الحالي نظام تتبع إعلاني مخصصاً داخل التطبيق.'),
+    'عند اختيار الاتصال أو واتساب أو مشاركة المحتوى أو فتح إعلان خارجي، ينتقل التحكم إلى التطبيق أو الموقع الذي تختاره. يخضع استخدام هذه الخدمات الخارجية لسياسات مزوديها. وقد تُحمّل الصور والإعلانات من خوادم خارجية تستقبل بيانات الاتصال التقنية. لا يستخدم التطبيق معرّفاً إعلانياً للزبون أو ملفات تتبع عبر المواقع.'),
   PolicySection('الحماية والاحتفاظ والحذف',
     'تُرسل طلبات الدليل عبر اتصال HTTPS، وتُقيّد صلاحيات تعديل قاعدة البيانات بحسابات الإدارة. تبقى ملفات الفنيين والبلاغات محفوظة إلى حين مراجعتها أو إزالتها، ولا توجد مدة حذف تلقائي محددة في هذه النسخة. تعطيل ملف الفني يخفيه من الدليل ولا يعني حذفه من قاعدة البيانات. يمكن طلب تصحيح البيانات أو إيقاف عرضها أو حذفها من الإدارة، مع مراعاة الحاجة التشغيلية وأي التزامات نظامية.'),
   PolicySection('طلبات الخصوصية والتواصل',
@@ -3318,7 +3447,13 @@ class _CategoryPageState extends State<CategoryPage>{
   int _visible=20;
   List<Technician> get technicians=>widget.directory.value?.technicians??const [];
   List<Technician> get all=>technicians.where((t)=>t.categoryId==widget.category.id).toList();
-  @override void initState(){super.initState();area=validRegionFilter(widget.initialArea);}
+  @override void initState(){
+    super.initState();area=validRegionFilter(widget.initialArea);
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&widget.directory.value?.categories.any((c)=>c.id==widget.category.id)==true)
+        AppAnalytics.record('category_view',widget.category.id);
+    });
+  }
   @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
     valueListenable:widget.directory,builder:(context,snapshot,_){
     if(snapshot==null||!snapshot.categories.any((c)=>c.id==widget.category.id)){
@@ -3450,13 +3585,13 @@ class TechnicianCard extends StatelessWidget {
         Row(children:[
           Expanded(child:OutlinedButton(onPressed:onDetail,child:const Text('عرض التفاصيل',maxLines:1,overflow:TextOverflow.ellipsis))),
           const SizedBox(width:7),
-          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,tech.phone!,false):null,
+          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,tech.phone!,false,technician:tech):null,
             icon:const Icon(Icons.call_rounded,size:17),label:const Text('اتصال',maxLines:1))),
           if(hasWhatsapp)...[
             const SizedBox(width:7),
             SizedBox(width:46,height:46,child:Tooltip(message:'واتساب',child:FilledButton(
               style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white,padding:EdgeInsets.zero),
-              onPressed:()=>contact(context,tech.whatsapp!,true),child:const Icon(Icons.chat_outlined,size:21)))),
+              onPressed:()=>contact(context,tech.whatsapp!,true,technician:tech),child:const Icon(Icons.chat_outlined,size:21)))),
           ],
         ]),
       ]),
@@ -3470,12 +3605,14 @@ class PressableAvatar extends StatelessWidget{
   @override Widget build(BuildContext context)=>Semantics(button:true,label:'عرض تفاصيل الفني',
     child:GestureDetector(onTap:onTap,child:Avatar(tech:tech)));
 }
-Future<void> contact(BuildContext context,String raw,bool whatsapp) async {
+Future<void> contact(BuildContext context,String raw,bool whatsapp,{Technician? technician}) async {
   final digits=raw.replaceAll(RegExp(r'[^0-9+]'),'');
   if(digits.isEmpty)return;
   String international=digits.replaceAll('+','');
   if(international.startsWith('0'))international='964${international.substring(1)}';
   final uri=whatsapp?Uri.https('wa.me','/$international'):Uri(scheme:'tel',path:digits);
+  if(technician!=null&&!technician.demo)
+    AppAnalytics.record(whatsapp?'whatsapp_click':'phone_click',technician.id,immediate:true);
   try{
     if(!await launchUrl(uri,mode:LaunchMode.externalApplication))throw Exception();
   }catch(_){if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تعذر فتح تطبيق التواصل.')));}
@@ -3671,6 +3808,13 @@ class TechnicianDetail extends StatefulWidget {
 }
 class _TechnicianDetailState extends State<TechnicianDetail>{
   bool _reportBusy=false;
+  @override void initState(){
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&!widget.tech.demo&&widget.directory.value?.technician(widget.tech.id)!=null)
+        AppAnalytics.record('tech_view',widget.tech.id);
+    });
+  }
   Future<void> report() async{
     if(_reportBusy||widget.tech.demo||!Directory.configured||widget.directory.value?.technician(widget.tech.id)==null)return;
     setState(()=>_reportBusy=true);
@@ -3726,11 +3870,11 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
         padding:const EdgeInsets.fromLTRB(16,10,16,12),decoration:BoxDecoration(
           color:Theme.of(context).cardColor,border:Border(top:BorderSide(color:borderColor(context)))),
         child:Row(children:[
-          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,t.phone!,false):null,
+          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,t.phone!,false,technician:t):null,
             icon:const Icon(Icons.call_rounded,size:19),label:const Text('اتصال الآن'))),
           const SizedBox(width:9),
           Expanded(child:FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white),
-            onPressed:hasWa?()=>contact(context,wa!,true):null,icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب'))),
+            onPressed:hasWa?()=>contact(context,wa!,true,technician:t):null,icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب'))),
         ]),
       )),
     );
