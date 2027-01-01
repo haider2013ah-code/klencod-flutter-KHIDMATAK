@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.23';
-const appReleaseBuild = 823;
+const appVersion = '8.24';
+const appReleaseBuild = 824;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -1625,7 +1625,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String area=allAreas,query='';
   final search=TextEditingController();
   final serviceSearch=TextEditingController();
-  String serviceQuery='';
+  final favoriteSearch=TextEditingController();
+  String serviceQuery='',favoriteQuery='';
   late Set<String> favorites;
   List<ServiceCategory> categories=[];
   List<Technician> technicians=[];
@@ -1714,6 +1715,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
     serviceSearch.dispose();
+    favoriteSearch.dispose();
     super.dispose();
   }
   // Restore validated snapshots before the first frame; never invent demo
@@ -1995,10 +1997,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     for(final c in categories){if(c.id==id)return c.name;}return 'خدمات أخرى';
   }
   void toggleFavorite(String id){
-    setState((){if(!favorites.add(id))favorites.remove(id);});
+    setState((){
+      if(!favorites.add(id))favorites.remove(id);
+      if(favorites.isEmpty){favoriteSearch.clear();favoriteQuery='';_favoritesVisible=20;}
+    });
     widget.prefs.setStringList('favorites', favorites.toList());
   }
-  void selectTab(int i){if(i!=tab){HapticFeedback.selectionClick();setState(()=>tab=i);}}
+  void selectTab(int i){if(i!=tab){
+    FocusManager.instance.primaryFocus?.unfocus();
+    HapticFeedback.selectionClick();setState(()=>tab=i);
+  }}
   void filterSheet(){
     String a=validRegionFilter(area);
     showModalBottomSheet(context:context,showDragHandle:true,isScrollControlled:true,
@@ -2023,7 +2031,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     label:Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis));
   void details(Technician t)=>Navigator.of(context).push(MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:_directory,
     category:categoryName(t.categoryId),isFavorite:()=>favorites.contains(t.id),onFavorite:()=>toggleFavorite(t.id))));
-  Widget techCard(Technician t)=>TechnicianCard(tech:t,category:categoryName(t.categoryId),saved:favorites.contains(t.id),
+  Widget techCard(Technician t)=>TechnicianCard(key:ValueKey(t.id),tech:t,category:categoryName(t.categoryId),saved:favorites.contains(t.id),
     onFavorite:()=>toggleFavorite(t.id),onDetail:()=>details(t));
   void openCategory(ServiceCategory c){
     Navigator.push(context,MaterialPageRoute(builder:(_)=>CategoryPage(category:c,directory:_directory,
@@ -2219,14 +2227,64 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
     ));
   }
+  void clearFavoriteSearch(){
+    favoriteSearch.clear();
+    setState((){favoriteQuery='';_favoritesVisible=20;});
+  }
   Widget favoritesPage(){
-    final results=technicians.where((t)=>favorites.contains(t.id)).toList();
-    return ListView(padding:const EdgeInsets.all(16),children:[
-      CachedDirectoryNotice(snapshot:_directory.value),
-      if(results.isEmpty)const EmptyState(text:'لم تحفظ أي فني بعد. اضغط على القلب لحفظ الفني.'),
-      ...results.take(_favoritesVisible).map(techCard),
-      if(results.length>_favoritesVisible)OutlinedButton(onPressed:()=>setState(()=>_favoritesVisible+=20),child:const Text('عرض المزيد')),
-    ]);
+    // SharedPreferences already preserves the order of locally saved IDs.
+    // Present newest saved entries first, without erasing unlisted IDs.
+    final byId={for(final t in technicians)if(favorites.contains(t.id))t.id:t};
+    final saved=favorites.toList().reversed.map((id)=>byId[id]).whereType<Technician>().toList();
+    final terms=directorySearchTerms(favoriteQuery);
+    final keywords={for(final c in categories)c.id:categorySearchKeywords(c)};
+    final results=saved.where((t)=>matchesDirectoryTerms(
+      'فني ${t.name} ${t.description} ${t.area} ${keywords[t.categoryId]??''}',terms)).toList();
+    final hidden=favorites.length-saved.length;
+    return RefreshIndicator(onRefresh:load,child:ListView(
+      key:const PageStorageKey<String>('favorite-directory-list'),
+      physics:const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
+      padding:const EdgeInsets.fromLTRB(16,3,16,16),children:[
+        CachedDirectoryNotice(snapshot:_directory.value),
+        if(saved.isNotEmpty)...[
+          TextField(controller:favoriteSearch,textInputAction:TextInputAction.search,
+            style:const TextStyle(fontSize:14.5),
+            onChanged:(value)=>setState((){favoriteQuery=value;_favoritesVisible=20;}),
+            decoration:InputDecoration(hintText:'ابحث في المفضلة',
+              prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+              contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
+              suffixIcon:favoriteQuery.isEmpty?null:IconButton(tooltip:'مسح البحث',
+                onPressed:clearFavoriteSearch,icon:const Icon(Icons.close_rounded)))),
+          const SizedBox(height:14),
+          SectionLabel(terms.isEmpty?'الفنيون المحفوظون':'نتائج البحث',
+            trailing:Text('${results.length} فني',style:TextStyle(color:subtleText(context),fontSize:12))),
+          const SizedBox(height:9),
+        ],
+        if(favorites.isEmpty)...[
+          const EmptyState(text:'لم تحفظ أي فني بعد. اضغط على القلب لحفظ الفني.'),
+          FilledButton.icon(onPressed:(){
+            clearFavoriteSearch();serviceSearch.clear();
+            setState(()=>serviceQuery='');selectTab(1);
+          },icon:const Icon(Icons.grid_view_rounded),label:const Text('تصفح الخدمات')),
+        ]else if(saved.isEmpty)...[
+          const EmptyState(text:'لا يظهر الفنيون المحفوظون في الدليل حالياً. لم تُحذف مفضلتك.'),
+          OutlinedButton.icon(onPressed:_refreshingDirectory?null:load,
+            icon:const Icon(Icons.refresh_rounded),label:const Text('تحديث البيانات')),
+        ]else...[
+          if(results.isEmpty)...[
+            const EmptyState(text:'لا توجد نتائج مطابقة في المفضلة.'),
+            TextButton(onPressed:clearFavoriteSearch,child:const Text('مسح البحث')),
+          ],
+          ...results.take(_favoritesVisible).map(techCard),
+          if(results.length>_favoritesVisible)OutlinedButton(
+            onPressed:()=>setState(()=>_favoritesVisible+=20),child:const Text('عرض المزيد')),
+          if(hidden>0)Padding(padding:const EdgeInsets.only(top:6),child:Text(
+            '$hidden من الفنيين المحفوظين لا يظهرون في الدليل حالياً. لم تُحذف مفضلتك.',
+            textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
+        ],
+      ],
+    ));
   }
   Widget settingsPage()=>ListView(padding:const EdgeInsets.all(16),children:[
     const JoinTechnicianCard(),
@@ -3691,31 +3749,66 @@ class FeaturedTechnicianBadge extends StatelessWidget {
     ]),
   );
 }
+// Convert common Iraqi local/international phone formats to a digits-only
+// international number. This checks syntax, not ownership or WhatsApp status.
+String? normalizedContactPhone(String? raw){
+  if(raw==null||raw.trim().isEmpty)return null;
+  const eastern='٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹';
+  final value=raw.trim().split('').map((ch){
+    final i=eastern.indexOf(ch);
+    return i<0?ch:'${i%10}';
+  }).join().replaceAll(RegExp(r'[\s().\-\u200E\u200F\u061C]'),'');
+  if(!RegExp(r'^\+?[0-9]+$').hasMatch(value))return null;
+  String international;
+  if(value.startsWith('+')){
+    international=value.substring(1);
+  }else if(value.startsWith('00')){
+    international=value.substring(2);
+  }else if(value.startsWith('964')){
+    international=value;
+  }else if(value.startsWith('0')){
+    international='964${value.substring(1)}';
+  }else if(RegExp(r'^7[0-9]{9}$').hasMatch(value)){
+    international='964$value';
+  }else{
+    // Do not guess the destination country for an ambiguous bare number.
+    return null;
+  }
+  // Some stored Iraqi mobile numbers include both the country code and
+  // the domestic trunk zero, such as +964 (0) 77... .
+  if(RegExp(r'^96407[0-9]{9}$').hasMatch(international)){
+    international='964${international.substring(4)}';
+  }
+  if(!RegExp(r'^[1-9][0-9]{6,14}$').hasMatch(international))return null;
+  if(international.startsWith('964')&&(international.length<10||international.startsWith('9640')))return null;
+  if(international.startsWith('9647')&&!RegExp(r'^9647[0-9]{9}$').hasMatch(international))return null;
+  return international;
+}
 class TechnicianContactActions extends StatelessWidget {
   final Technician tech;
   final bool detail;
   const TechnicianContactActions({super.key,required this.tech,this.detail=false});
   @override Widget build(BuildContext context){
-    final phone=tech.phone?.trim()??'';
-    final whatsapp=tech.whatsapp?.trim()??'';
-    final hasPhone=phone.isNotEmpty;
-    final hasWhatsapp=whatsapp.isNotEmpty;
+    final phone=normalizedContactPhone(tech.phone);
+    final whatsapp=normalizedContactPhone(tech.whatsapp);
+    final hasPhone=phone!=null;
+    final hasWhatsapp=whatsapp!=null;
     if(!hasPhone&&!hasWhatsapp)return Padding(
       padding:const EdgeInsets.symmetric(vertical:6),
-      child:Text('لا توجد وسيلة تواصل مضافة',textAlign:TextAlign.center,
+      child:Text('لا توجد وسيلة تواصل صالحة',textAlign:TextAlign.center,
         style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))));
     final buttons=<Widget>[
       if(hasPhone)FilledButton.icon(
         style:FilledButton.styleFrom(minimumSize:const Size(0,44),
           padding:const EdgeInsets.symmetric(horizontal:9,vertical:9)),
-        onPressed:()=>contact(context,phone,false,technician:tech),
+        onPressed:()=>contact(context,'+$phone',false,technician:tech),
         icon:const Icon(Icons.call_rounded,size:19),
         label:Text(detail?'اتصال الآن':'اتصال',textAlign:TextAlign.center)),
       if(hasWhatsapp)FilledButton.icon(
         style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),
           foregroundColor:Colors.white,minimumSize:const Size(0,44),
           padding:const EdgeInsets.symmetric(horizontal:9,vertical:9)),
-        onPressed:()=>contact(context,whatsapp,true,technician:tech),
+        onPressed:()=>contact(context,'+$whatsapp',true,technician:tech),
         icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب',textAlign:TextAlign.center)),
     ];
     return LayoutBuilder(builder:(context,box){
@@ -3795,11 +3888,12 @@ class TechnicianCard extends StatelessWidget {
   }
 }
 Future<void> contact(BuildContext context,String raw,bool whatsapp,{Technician? technician}) async {
-  final digits=raw.replaceAll(RegExp(r'[^0-9+]'),'');
-  if(digits.isEmpty)return;
-  String international=digits.replaceAll('+','');
-  if(international.startsWith('0'))international='964${international.substring(1)}';
-  final uri=whatsapp?Uri.https('wa.me','/$international'):Uri(scheme:'tel',path:digits);
+  final international=normalizedContactPhone(raw);
+  if(international==null){
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('رقم التواصل غير صالح.')));
+    return;
+  }
+  final uri=whatsapp?Uri.https('wa.me','/$international'):Uri(scheme:'tel',path:'+$international');
   if(technician!=null&&!technician.demo)
     AppAnalytics.record(whatsapp?'whatsapp_click':'phone_click',technician.id,immediate:true);
   try{
