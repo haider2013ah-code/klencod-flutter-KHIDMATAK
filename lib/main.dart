@@ -24,6 +24,37 @@ const night = Color(0xFF111514);
 const darkSurface = Color(0xFF202524);
 const appFont='Tajawal';
 
+// One medium-size visual system, shared by the directory and settings.
+// Respect the system text scaler; use layout reflow rather than shrinking text.
+class DirectoryUi {
+  static const double body=14,small=12,title=16,heading=20,
+    serviceLabel=12.5,navLabel=11,icon=22,navIcon=24,
+    panelRadius=16,serviceRadius=20,controlHeight=46,gap=9,
+    pageInset=16,contentWidth=720,navWidth=600;
+  static int gridColumns(double width,double scaledLabel){
+    if(width<230||(scaledLabel>16&&width<2*(scaledLabel*4.6+10)+gap))return 1;
+    if(scaledLabel>16)return width>=600?3:2;
+    if(width<310)return 2;
+    if(width>=510)return 4;
+    return 3;
+  }
+  static double gridHeight(bool home,double scaledLabel){
+    final base=home?104.0:97.0;
+    final required=(home?45.0+14:40.0+12)+6+2*scaledLabel*1.32+4;
+    return required>base?required:base;
+  }
+}
+class DirectoryContent extends StatelessWidget {
+  final Widget child;
+  final double maxWidth;
+  const DirectoryContent({super.key,required this.child,this.maxWidth=DirectoryUi.contentWidth});
+  @override Widget build(BuildContext context)=>Align(
+    alignment:Alignment.topCenter,heightFactor:1,
+    child:ConstrainedBox(constraints:BoxConstraints(maxWidth:maxWidth),
+      child:SizedBox(width:double.infinity,child:child)),
+  );
+}
+
 // Match the app backdrop and prevent the platform's default grey contrast
 // scrim on edge-to-edge Android builds. Legacy builds use the explicit color.
 SystemUiOverlayStyle themedSystemBars(Brightness brightness,Color background){
@@ -128,8 +159,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.32';
-const appReleaseBuild = 832;
+const appVersion = '8.33';
+const appReleaseBuild = 833;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -390,10 +421,10 @@ class Directory {
     Uri.parse('${apiUrl.replaceFirst(RegExp(r'/$'), '')}/rest/v1/$table').replace(queryParameters: query);
   // Close the request's client even after the response deadline. Retry only
   // public directory reads, never mutations, authorization or rate limits.
-  static Future<http.Response> _read(Uri uri,Duration timeout) async{
+  static Future<http.Response> _read(Uri uri,Duration timeout,{bool countExact=false}) async{
     final client=http.Client();
     try{
-      return await client.get(uri,headers:headers).timeout(timeout);
+      return await client.get(uri,headers:{...headers,if(countExact)'Prefer':'count=exact'}).timeout(timeout);
     }finally{
       client.close();
     }
@@ -403,10 +434,10 @@ class Directory {
   static bool _temporaryServerError(int status)=>
     status==502||status==503||status==504;
 
-  static Future<http.Response> _readRows(Uri uri,{required bool retryTransient}) async{
+  static Future<http.Response> _readRows(Uri uri,{required bool retryTransient,Duration? requestTimeout,bool countExact=false}) async{
     for(var attempt=0;;attempt++){
       try{
-        final response=await _read(uri,Duration(seconds:retryTransient?25:30));
+        final response=await _read(uri,requestTimeout??Duration(seconds:retryTransient?25:30),countExact:countExact);
         if(!retryTransient||attempt!=0||!_temporaryServerError(response.statusCode))return response;
       }catch(e){
         if(!retryTransient||attempt!=0||!_temporaryNetworkError(e))rethrow;
@@ -416,15 +447,17 @@ class Directory {
   }
 
   static Future<List<Map<String,dynamic>>> getRows(String table, Map<String,String> query,
-      {bool retryTransient=false}) async {
+      {bool retryTransient=false,Duration? requestTimeout,bool countExact=false,
+      void Function(String?)? onContentRange}) async {
     http.Response r;
     try {
-      r = await _readRows(endpoint(table,query),retryTransient:retryTransient);
+      r = await _readRows(endpoint(table,query),retryTransient:retryTransient,
+        requestTimeout:requestTimeout,countExact:countExact);
     } catch (e) {
       throw Exception('$table: ${e.toString().replaceAll(apiKey, "[API key]")}');
     }
     if (r.statusCode == 429 || r.statusCode == 420) throw const DirectoryRateLimited();
-    if (r.statusCode != 200) {
+    if (r.statusCode != 200 && !(countExact&&r.statusCode==206)) {
       String message = '';
       try {
         final body = jsonDecode(r.body);
@@ -437,6 +470,7 @@ class Directory {
     }
     final data = jsonDecode(r.body);
     if (data is! List) throw Exception('$table: unexpected server response');
+    onContentRange?.call(r.headers['content-range']);
     return data.map((e) => Map<String,dynamic>.from(e as Map)).toList();
   }
   // Read only a bounded page per request. A stable unique tie-breaker avoids
@@ -451,7 +485,12 @@ class Directory {
     final deadline=DateTime.now().add(const Duration(seconds:70));
     while(true){
       if(DateTime.now().isAfter(deadline))throw TimeoutException('Directory paging timed out');
-      final page=await getRows(table,{...query,'limit':'$pageSize','offset':'$offset'},retryTransient:true);
+      // A tiny directory often fits in a single page. Ask for the exact
+      // count only on page one to avoid an extra empty-page HTTP round trip.
+      // Continue normal paging if the count is absent, partial or malformed.
+      String? firstRange;
+      final page=await getRows(table,{...query,'limit':'$pageSize','offset':'$offset'},
+        retryTransient:true,countExact:offset==0,onContentRange:(value)=>firstRange=value);
       if(page.isEmpty)return result;
       if(result.length+page.length>maxRows)throw const FormatException('Directory exceeds supported snapshot size');
       for(final row in page){
@@ -459,17 +498,22 @@ class Directory {
         if(id==null||!seen.add(id))throw const FormatException('Directory changed during paging');
         result.add(row);
       }
+      if(offset==0){
+        final range=RegExp(r'^0-(\d+)/(\d+)$').firstMatch(firstRange??'');
+        if(range!=null&&int.tryParse(range.group(1)!)==page.length-1&&
+            int.tryParse(range.group(2)!)==page.length)return result;
+      }
       offset+=page.length;
       // Do not assume the API maximum is at least pageSize.
       // An empty page confirms there are no more rows.
     }
   }
-  static Future<String?> revision() async{
+  static Future<String?> revision({Duration timeout=const Duration(seconds:5)}) async{
     // The revision is an optimization, not the directory itself. If its
     // probe fails temporarily, fetch the actual public rows instead.
     http.Response r;
     try{
-      r=await _read(endpoint('rpc/khidmatak_directory_revision'),const Duration(seconds:8));
+      r=await _read(endpoint('rpc/khidmatak_directory_revision'),timeout);
     }catch(e){
       if(_temporaryNetworkError(e))return null;
       rethrow;
@@ -1145,7 +1189,6 @@ Future<void> main() async {
           style:TextStyle(color:ink,fontSize:13)))));
   }
   runApp(Khidmatak(prefs: prefs));
-  unawaited(AppHealth.flush());
 }
 
 class Khidmatak extends StatefulWidget {
@@ -1158,12 +1201,14 @@ class _KhidmatakState extends State<Khidmatak> {
   late bool onboarded;
   bool _showSplash = true;
   late final Timer _splashTimer;
+  late final ThemeData _lightTheme=theme(Brightness.light);
+  late final ThemeData _darkTheme=theme(Brightness.dark);
   @override void initState() {
     super.initState();
     mode = ThemeMode.values.firstWhere((m)=>m.name==widget.prefs.getString('mode'), orElse:()=>ThemeMode.system);
     onboarded = widget.prefs.getBool('onboarded') ?? false;
     // Load the directory behind the startup artwork; don't delay network requests.
-    _splashTimer = Timer(const Duration(milliseconds: 1450), () {
+    _splashTimer = Timer(const Duration(milliseconds: 650), () {
       if (mounted) setState(() => _showSplash = false);
     });
   }
@@ -1190,23 +1235,26 @@ class _KhidmatakState extends State<Khidmatak> {
       scaffoldBackgroundColor:background, cardColor:surface,
       textTheme:base.textTheme.copyWith(
         headlineSmall:base.textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.w800,fontSize:23,height:1.35),
-        titleLarge:base.textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,fontSize:20,height:1.35),
-        titleMedium:base.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700,fontSize:16,height:1.4),
-        bodyMedium:base.textTheme.bodyMedium?.copyWith(fontSize:14,height:1.55),
-        bodySmall:base.textTheme.bodySmall?.copyWith(fontSize:12,height:1.45),
+        titleLarge:base.textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800,fontSize:DirectoryUi.heading,height:1.35),
+        titleMedium:base.textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700,fontSize:DirectoryUi.title,height:1.4),
+        bodyLarge:base.textTheme.bodyLarge?.copyWith(fontSize:DirectoryUi.title,height:1.45),
+        bodyMedium:base.textTheme.bodyMedium?.copyWith(fontSize:DirectoryUi.body,height:1.55),
+        bodySmall:base.textTheme.bodySmall?.copyWith(fontSize:DirectoryUi.small,height:1.45),
+        labelLarge:base.textTheme.labelLarge?.copyWith(fontSize:DirectoryUi.body,fontWeight:FontWeight.w700),
+        labelMedium:base.textTheme.labelMedium?.copyWith(fontSize:DirectoryUi.small),
       ),
       filledButtonTheme:FilledButtonThemeData(style:FilledButton.styleFrom(
         backgroundColor:dark?gold:mutedGold, foregroundColor:dark?ink:Colors.white,
         disabledBackgroundColor:dark?const Color(0xFF303633):const Color(0xFFECECE7),
         disabledForegroundColor:dark?const Color(0xFF9CA39F):const Color(0xFF777B76),
         padding:const EdgeInsets.symmetric(horizontal:14,vertical:12),
-        minimumSize:const Size(0,46),
+        minimumSize:const Size(0,DirectoryUi.controlHeight),
         shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
         textStyle:const TextStyle(fontWeight:FontWeight.w700),
       )),
       outlinedButtonTheme:OutlinedButtonThemeData(style:OutlinedButton.styleFrom(
         foregroundColor:dark?gold:mutedGold, side:BorderSide(color:outline),
-        minimumSize:const Size(0,46),padding:const EdgeInsets.symmetric(horizontal:12,vertical:11),
+        minimumSize:const Size(0,DirectoryUi.controlHeight),padding:const EdgeInsets.symmetric(horizontal:12,vertical:11),
         shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(13)),
         textStyle:const TextStyle(fontWeight:FontWeight.w700),
       )),
@@ -1221,6 +1269,7 @@ class _KhidmatakState extends State<Khidmatak> {
         focusedBorder:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:primary,width:1.4)),
         contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:15),
       ),
+      iconTheme:base.iconTheme.copyWith(size:DirectoryUi.icon),
       dividerColor:outline,
     );
   }
@@ -1228,7 +1277,7 @@ class _KhidmatakState extends State<Khidmatak> {
     title:'KHIDMATAK', debugShowCheckedModeBanner:false, locale:const Locale('ar'),
     supportedLocales:const [Locale('ar'),Locale('en')],
     localizationsDelegates:GlobalMaterialLocalizations.delegates,
-    theme:theme(Brightness.light), darkTheme:theme(Brightness.dark), themeMode:mode,
+    theme:_lightTheme, darkTheme:_darkTheme, themeMode:mode,
     builder:(ctx,child){
       final reduceMotion=MediaQuery.of(ctx).disableAnimations;
       final theme=Theme.of(ctx);
@@ -1240,7 +1289,7 @@ class _KhidmatakState extends State<Khidmatak> {
           child:ExcludeSemantics(excluding:_showSplash,child:child??const SizedBox.expand())),
         Positioned.fill(child:IgnorePointer(ignoring:!_showSplash,
           child:AnimatedSwitcher(
-            duration:reduceMotion?Duration.zero:const Duration(milliseconds:260),
+            duration:reduceMotion?Duration.zero:const Duration(milliseconds:180),
             child:_showSplash?const BrandSplash(key:ValueKey('brand-splash'))
                 :const SizedBox.expand(key:ValueKey('brand-ready')),
           ),
@@ -1525,7 +1574,7 @@ class Brand extends StatelessWidget {
     child:Row(mainAxisSize:MainAxisSize.min,children:const [
       BrandMark(),
       SizedBox(width:9),
-      Flexible(child:BrandWordmark()),
+      Flexible(child:FittedBox(fit:BoxFit.scaleDown,alignment:Alignment.centerLeft,child:BrandWordmark())),
     ]),
   );
 }
@@ -1541,7 +1590,7 @@ class BrandSplash extends StatelessWidget {
         child:Padding(padding:const EdgeInsets.symmetric(horizontal:32),
           child:TweenAnimationBuilder<double>(
             tween:Tween(begin:0.0,end:1.0),
-            duration:reduceMotion?Duration.zero:const Duration(milliseconds:850),
+            duration:reduceMotion?Duration.zero:const Duration(milliseconds:480),
             curve:Curves.easeOutCubic,
             builder:(context,value,child)=>Opacity(
               opacity:value,
@@ -1884,7 +1933,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _serviceStatusKnown=false;
   bool _foreground=true;
   String _maintenanceMessage='';
-  Timer? _statusTimer;
+  Timer? _statusTimer,_slowDirectoryTimer;
+  bool _slowDirectory=false;
+  final Set<int> _visitedTabs={0};
   bool loading=true;
   bool _refreshingDirectory=false;
   int _syncFailures=0;
@@ -1953,6 +2004,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   @override void dispose(){
     _statusTimer?.cancel();
+    _slowDirectoryTimer?.cancel();
     _noticeInbox.dispose();
     _updateCheckState.dispose();
     _directory.dispose();
@@ -2034,7 +2086,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         'select':'id,title,subtitle,image_url,target_url,image_only,placement',
         'active':'eq.true','placement':'eq.slider',
         'order':'sort_order.asc,id.asc','limit':'$adLimitPerPlacement',
-      }).timeout(const Duration(seconds:10));
+      },requestTimeout:const Duration(seconds:10));
       final next=rows.map(BannerAd.fromJson).where((ad)=>ad.placement=='slider')
         .take(adLimitPerPlacement).toList();
       if(mounted && request==adRequest){
@@ -2062,7 +2114,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final rows=await Directory.getRows('khidmatak_notices',{
         'select':'id,title,message,kind,created_at','active':'eq.true',
         'order':'created_at.desc,id.desc','limit':'100',
-      }).timeout(const Duration(seconds:8));
+      },requestTimeout:const Duration(seconds:8));
       if(!mounted)return;
       final items=rows.map(AppNotice.fromJson).toList();
       _noticesAt=DateTime.now();
@@ -2098,13 +2150,17 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Future<void> load({bool automatic=false}) async {
     if(!mounted||_refreshingDirectory||(automatic&&!_retryDue))return;
     _refreshingDirectory=true;
-    setState((){loading=_directory.value==null;error=null;});
     final coldStart=_directory.value==null;
+    setState((){loading=coldStart;error=null;_slowDirectory=false;});
+    _slowDirectoryTimer?.cancel();
+    if(coldStart)_slowDirectoryTimer=Timer(const Duration(seconds:4),(){
+      if(mounted&&_refreshingDirectory&&_directory.value==null)setState(()=>_slowDirectory=true);
+    });
     final refreshAds=!automatic||_adsFailed||!LocalDataCache.fresh(_adsAt,const Duration(minutes:10));
     final refreshNotices=!automatic||_noticeInbox.value.failed||!LocalDataCache.fresh(_noticesAt,const Duration(minutes:2));
-    // Prioritize directory data on a fresh install or when the cache is absent.
-    if(!coldStart&&refreshAds)unawaited(loadAds());
-    if(!coldStart&&refreshNotices)unawaited(loadNotices());
+    // Prioritize the directory and the maintenance check on every refresh.
+    // Cached public data is immediately usable under the existing maintenance
+    // policy. Ads, notices and queued diagnostics wait for the critical reads.
     unawaited(checkForUpdate());
     try{
       if(demo){
@@ -2113,7 +2169,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
       // Server revision changes whenever a category or technician is modified.
       // The usual refresh fetches just a small revision token, not all profiles.
-      final before=await Directory.revision();
+      final before=await Directory.revision(timeout:Duration(milliseconds:coldStart?2500:5000));
       final previous=_directory.value;
       if(before!=null&&previous!=null&&previous.revision==before){
         if(!mounted)return;
@@ -2127,7 +2183,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if(saved!=null&&saved.data['revision']==before&&!LocalDataCache.fresh(saved.savedAt,const Duration(days:1))){
           unawaited(_cache.write('directory',saved.data,now));
         }
-        unawaited(AppHealth.flush());
         return;
       }
       // A known changed revision invalidates this snapshot. When its optional
@@ -2147,7 +2202,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         error=null;_syncFailures=0;_nextSync=null;
       });
       unawaited(_cache.write('directory',{'categories':results[0],'technicians':results[1],'revision':after},now));
-      unawaited(AppHealth.flush());
     }catch(e){
       _scheduleSyncRetry();
       final code=AppHealth.directoryCode(e);
@@ -2166,12 +2220,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       });
     }finally{
       _refreshingDirectory=false;
+      _slowDirectoryTimer?.cancel();
       if(mounted){
-        setState(()=>loading=false);
-        if(coldStart&&_directory.value!=null&&!demo){
+        setState((){loading=false;_slowDirectory=false;});
+        if(_directory.value!=null&&!demo){
           if(refreshAds)unawaited(loadAds());
           if(refreshNotices)unawaited(loadNotices());
         }
+        unawaited(AppHealth.flush());
       }
     }
   }
@@ -2271,7 +2327,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   void selectTab(int i){if(i!=tab){
     FocusManager.instance.primaryFocus?.unfocus();
-    HapticFeedback.selectionClick();setState(()=>tab=i);
+    HapticFeedback.selectionClick();setState((){tab=i;_visitedTabs.add(i);});
   }}
   void filterSheet(){
     String a=validRegionFilter(area);
@@ -2350,10 +2406,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       dark?gold.withOpacity(.42):const Color(0xFFD7C8A4);
     return Material(
       color:all?accent:theme.cardColor,
-      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(20),
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(DirectoryUi.serviceRadius),
         side:BorderSide(color:all?accent:outline)),
       clipBehavior:Clip.antiAlias,
-      child:InkWell(onTap:onTap,child:Padding(
+      child:Tooltip(message:title,child:InkWell(onTap:onTap,child:Padding(
         padding:const EdgeInsets.symmetric(horizontal:5,vertical:7),
         child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
           Container(width:45,height:45,decoration:BoxDecoration(
@@ -2362,20 +2418,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           const SizedBox(height:6),
           Text(title,textAlign:TextAlign.center,maxLines:2,
             overflow:TextOverflow.ellipsis,
-            style:TextStyle(color:fg,fontWeight:FontWeight.w700,fontSize:12.5,height:1.28)),
+            style:TextStyle(color:fg,fontWeight:FontWeight.w700,fontSize:DirectoryUi.serviceLabel,height:1.28)),
         ]),
-      )),
+      ))),
     );
   }
   Widget categoriesGrid(List<ServiceCategory> list,{bool showAll=false})=>LayoutBuilder(builder:(context,box){
-    final scale=MediaQuery.textScalerOf(context).scale(12);
-    final cross=box.maxWidth<310||scale>16?2:showAll?3:box.maxWidth>=760?5:box.maxWidth>=510?4:3;
+    final scaledLabel=MediaQuery.textScalerOf(context).scale(DirectoryUi.serviceLabel);
+    final cross=DirectoryUi.gridColumns(box.maxWidth,scaledLabel);
     return GridView.builder(
       padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length+(showAll?1:0),
-      gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:9,mainAxisSpacing:9,
-        mainAxisExtent:showAll
-          ?(scale>16?88.0+scale*3:104.0+((scale-12).clamp(0,4)*2.5).toDouble())
-          :(scale>16?78.0+scale*3:97.0+((scale-12).clamp(0,4)*2.5).toDouble())),
+      gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,
+        crossAxisSpacing:DirectoryUi.gap,mainAxisSpacing:DirectoryUi.gap,
+        mainAxisExtent:DirectoryUi.gridHeight(showAll,scaledLabel)),
       itemBuilder:(context,i){
         if(showAll&&i==list.length){
           return _basicServiceTile(
@@ -2395,7 +2450,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ServiceMark(code:c.icon,size:40),
               const SizedBox(height:6),
               Text(c.name,textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
-                style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w700,fontSize:12.5,height:1.28)),
+                style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w700,fontSize:DirectoryUi.serviceLabel,height:1.28)),
             ]),
           )),
         );
@@ -2409,7 +2464,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       .where((c)=>index.matchesCategory(c,terms)).toList();
     final results=terms.isEmpty||index==null?<Technician>[]:index.searchRegion(area,terms);
     return RefreshIndicator(onRefresh:load,child:ListView(
-    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,3,16,16),
+    key:const PageStorageKey<String>('home-directory-list'),
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,3,DirectoryUi.pageInset,16),
     children:[
       if(demo)const DemoNotice(),
       CachedDirectoryNotice(snapshot:_directory.value),
@@ -2426,7 +2482,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ],
       locationPanel(),
       const SizedBox(height:9),
-      TextField(controller:search,style:const TextStyle(fontSize:14.5),onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
+      TextField(controller:search,style:const TextStyle(fontSize:DirectoryUi.body),onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
         decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
           contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
           prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
@@ -2447,7 +2503,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget serviceRow(ServiceCategory c,int count)=>ListTile(
     contentPadding:const EdgeInsets.symmetric(horizontal:13,vertical:3),
     leading:ServiceMark(code:c.icon,size:40),
-    title:Text(c.name,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:14)),
+    title:Text(c.name,style:const TextStyle(fontWeight:FontWeight.w700,fontSize:DirectoryUi.body)),
     subtitle:Text(count==0?'لا يوجد فنيون حالياً':'$count فني',
       style:TextStyle(color:subtleText(context),fontSize:12)),
     trailing:Icon(Icons.chevron_left_rounded,size:22,color:accentColor(context)),
@@ -2489,7 +2545,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         CachedDirectoryNotice(snapshot:_directory.value),
         locationPanel(),const SizedBox(height:9),
         TextField(controller:serviceSearch,
-          style:const TextStyle(fontSize:14.5),
+          style:const TextStyle(fontSize:DirectoryUi.body),
           textInputAction:TextInputAction.search,
           onChanged:(value)=>setState(()=>serviceQuery=value),
           decoration:InputDecoration(hintText:'ابحث عن خدمة',
@@ -2536,7 +2592,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         CachedDirectoryNotice(snapshot:_directory.value),
         if(saved.isNotEmpty)...[
           TextField(controller:favoriteSearch,textInputAction:TextInputAction.search,
-            style:const TextStyle(fontSize:14.5),
+            style:const TextStyle(fontSize:DirectoryUi.body),
             onChanged:(value)=>setState((){favoriteQuery=value;_favoritesVisible=20;}),
             decoration:InputDecoration(hintText:'ابحث في المفضلة',
               prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
@@ -2626,7 +2682,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   // The Home header is left-to-right for the English brand; the Arabic
   // content, navigation and all other app bars retain their RTL layout.
   PreferredSizeWidget _directoryAppBar(){
-    final bar=AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(CircleNav.labels[tab]),actions:[
+    final bar=AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(CircleNav.labels[tab],maxLines:1,overflow:TextOverflow.ellipsis),actions:[
       ValueListenableBuilder<NoticeInbox>(valueListenable:_noticeInbox,builder:(context,state,_)=>
         IconButton(tooltip:state.unread>0?'الإشعارات: ${state.unread} جديدة':'الإشعارات',
           onPressed:openNotices,icon:Stack(clipBehavior:Clip.none,children:[
@@ -2650,13 +2706,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     appBar:_directoryAppBar(),
     // Preferences and technician entry points remain available when the
     // public directory is unavailable; all existing server checks still apply.
-    body:tab==4&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
+    body:DirectoryContent(child:tab==4&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
       :tab==2&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?techniciansHubPage()
       :_maintenanceMode?MaintenancePage(
         message:_maintenanceMessage,checking:_checkingUpdate,
         onRetry:()=>checkForUpdate(maintenanceRetry:true),onSettings:()=>selectTab(4),
       )
-      :loading||!_serviceStatusKnown?const Center(child:CircularProgressIndicator()):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+      :loading||!_serviceStatusKnown?Center(child:SingleChildScrollView(
+        padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
+          const CircularProgressIndicator(),const SizedBox(height:14),
+          const Text('جارٍ تحميل الخدمات',textAlign:TextAlign.center),
+          if(_slowDirectory)...[
+            const SizedBox(height:6),
+            Text('الاتصال بطيء، نحاول تحميل الدليل. يمكنك فتح الإعدادات أثناء الانتظار.',
+              textAlign:TextAlign.center,style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ],
+        ]))):error!=null?Center(child:SingleChildScrollView(padding:const EdgeInsets.all(24),child:Column(mainAxisSize:MainAxisSize.min,children:[
       const Icon(Icons.cloud_off_rounded,size:42),const SizedBox(height:12),
       const Text('تعذر الاتصال بقاعدة البيانات',textAlign:TextAlign.center,style:TextStyle(fontSize:18,fontWeight:FontWeight.bold)),
       const SizedBox(height:6),
@@ -2671,8 +2736,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         onPressed:() async {await Clipboard.setData(ClipboardData(text:error!));
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
       const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
-    ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),techniciansHubPage(),favoritesPage(),settingsPage()]),
-    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(12,4,12,6),child:CircleNav(index:tab,onSelect:selectTab))),
+    ]))):IndexedStack(index:tab,children:[
+      for(var i=0;i<5;i++)TickerMode(enabled:i==tab,child:
+        _visitedTabs.contains(i)||i==tab
+          ?(i==0?homePage():i==1?servicesPage():i==2?techniciansHubPage():i==3?favoritesPage():settingsPage())
+          :const SizedBox.shrink()),
+    ])),
+    bottomNavigationBar:SafeArea(top:false,child:Padding(
+      padding:const EdgeInsets.fromLTRB(12,4,12,6),
+      child:DirectoryContent(maxWidth:DirectoryUi.navWidth,child:CircleNav(index:tab,onSelect:selectTab)))),
   );
 }
 
@@ -4451,7 +4523,7 @@ class AppUpdateInfo {
     // settings. Selecting the row also supports the older 7.6 SQL schema.
     final rows=await Directory.getRows('khidmatak_app_distribution',{
       'select':'*','id':'eq.1','limit':'1',
-    }).timeout(const Duration(seconds:5));
+    },requestTimeout:const Duration(seconds:5));
     if(rows.isEmpty)throw Exception('Distribution settings unavailable');
     final row=rows.first;
     final build=int.tryParse(row['latest_build']?.toString()??'');
@@ -4630,49 +4702,61 @@ class CircleNav extends StatelessWidget {
   static const labels=['الرئيسية','الأقسام','للفنيين','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context){
     const iconBand=44.0;
-    const labelSize=11.0;
+    const labelSize=DirectoryUi.navLabel;
     final scaled=MediaQuery.textScalerOf(context).scale(labelSize);
-    final labelLines=scaled>14?2:1;
-    final labelHeight=(scaled*1.35*labelLines).ceilToDouble();
-    return Container(
-      height:iconBand+labelHeight+10,
-      padding:const EdgeInsets.symmetric(horizontal:5,vertical:4),
-      decoration:BoxDecoration(
-        color:isNight(context)?darkSurface:Colors.white,
-        borderRadius:BorderRadius.circular(36),
-        border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
-        boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
-          blurRadius:20,offset:const Offset(0,6))]),
-      child:LayoutBuilder(builder:(context,c){
-        final slot=c.maxWidth/icons.length;
-        final diameter=(slot-8).clamp(0.0,40.0).toDouble();
-        return Stack(alignment:Alignment.center,children:[
-          AnimatedPositioned(
-            duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),
-            curve:Curves.easeInOutCubic,
-            right:slot*index+(slot-diameter)/2,top:(iconBand-diameter)/2,
-            width:diameter,height:diameter,
-            child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
-          Row(textDirection:TextDirection.rtl,children:List.generate(icons.length,(i){
-            final selected=i==index;
-            return Expanded(child:Semantics(button:true,selected:selected,label:labels[i],
-              excludeSemantics:true,onTap:()=>onSelect(i),
-              child:Tooltip(message:labels[i],child:GestureDetector(
-                behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-                child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-                  SizedBox(height:iconBand,child:Center(child:Icon(icons[i],size:24,
-                    color:selected?ink:subtleText(context)))),
-                  SizedBox(height:labelHeight,child:Center(child:Text(labels[i],
-                    textAlign:TextAlign.center,maxLines:labelLines,overflow:TextOverflow.ellipsis,
-                    style:TextStyle(fontSize:labelSize,fontWeight:selected?FontWeight.w700:FontWeight.w400,
-                      height:1.15,color:selected?accentColor(context):subtleText(context))))),
-                ]),
-              )),
-            ));
-          })),
-        ]);
-      }),
-    );
+    return LayoutBuilder(builder:(context,outer){
+      // When the system font becomes too wide for five labels, keep all
+      // five targets and show the selected label on its own full-width line.
+      // Every target still exposes its Arabic name to screen readers/tooltips.
+      final availableSlot=(outer.maxWidth-12)/icons.length;
+      final compactLabels=availableSlot<scaled*4.3;
+      final labelHeight=(scaled*1.35).ceilToDouble();
+      return Container(
+        height:iconBand+labelHeight+10,
+        padding:const EdgeInsets.symmetric(horizontal:5,vertical:4),
+        decoration:BoxDecoration(
+          color:isNight(context)?darkSurface:Colors.white,
+          borderRadius:BorderRadius.circular(36),
+          border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
+          boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
+            blurRadius:20,offset:const Offset(0,6))]),
+        child:LayoutBuilder(builder:(context,c){
+          final slot=c.maxWidth/icons.length;
+          final diameter=(slot-8).clamp(0.0,40.0).toDouble();
+          Widget label(int i)=>Text(labels[i],textAlign:TextAlign.center,
+            maxLines:1,overflow:TextOverflow.ellipsis,
+            style:TextStyle(fontSize:labelSize,fontWeight:i==index?FontWeight.w700:FontWeight.w400,
+              height:1.15,color:i==index?accentColor(context):subtleText(context)));
+          return Stack(alignment:Alignment.center,children:[
+            AnimatedPositioned(
+              duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),
+              curve:Curves.easeInOutCubic,
+              right:slot*index+(slot-diameter)/2,top:(iconBand-diameter)/2,
+              width:diameter,height:diameter,
+              child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
+            Column(children:[
+              SizedBox(height:iconBand+(compactLabels?0:labelHeight),
+                child:Row(textDirection:TextDirection.rtl,children:List.generate(icons.length,(i){
+                  final selected=i==index;
+                  return Expanded(child:Semantics(button:true,selected:selected,label:labels[i],
+                    excludeSemantics:true,onTap:()=>onSelect(i),
+                    child:Tooltip(message:labels[i],child:GestureDetector(
+                      behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
+                      child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+                        SizedBox(height:iconBand,child:Center(child:Icon(icons[i],size:DirectoryUi.navIcon,
+                          color:selected?ink:subtleText(context)))),
+                        if(!compactLabels)SizedBox(height:labelHeight,child:Center(child:label(i))),
+                      ]),
+                    )),
+                  ));
+                }))),
+              if(compactLabels)SizedBox(height:labelHeight,child:Center(
+                child:ExcludeSemantics(child:label(index)))),
+            ]),
+          ]);
+        }),
+      );
+    });
   }
 }
 
@@ -4775,7 +4859,7 @@ class _CategoryPageState extends State<CategoryPage>{
     final directoryEntries=index.categoryEntries(category.id);
     final results=index.searchCategory(category.id,area,terms);
     final count=results.length<_visible?results.length:_visible;
-    return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView.builder(
+    return Scaffold(appBar:AppBar(title:Text(category.name,maxLines:1,overflow:TextOverflow.ellipsis)),body:DirectoryContent(child:ListView.builder(
       padding:const EdgeInsets.fromLTRB(16,3,16,16),
       keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
       itemCount:1+count+(results.length>count?1:0),
@@ -4813,7 +4897,7 @@ class _CategoryPageState extends State<CategoryPage>{
             if(mounted)setState((){});
           });
       },
-    ));
+    )));
   });
 }
 
@@ -4924,7 +5008,7 @@ class TechnicianContactActions extends StatelessWidget {
     ];
     return LayoutBuilder(builder:(context,box){
       if(buttons.length==1)return SizedBox(width:double.infinity,child:buttons.first);
-      if(box.maxWidth<240||MediaQuery.textScalerOf(context).scale(14)>19){
+      if(box.maxWidth<260||MediaQuery.textScalerOf(context).scale(DirectoryUi.body)>19){
         return Column(crossAxisAlignment:CrossAxisAlignment.stretch,
           children:[buttons.first,const SizedBox(height:6),buttons.last]);
       }
@@ -4950,7 +5034,7 @@ class TechnicianCard extends StatelessWidget {
     }
     return Container(
       margin:const EdgeInsets.only(bottom:10),padding:const EdgeInsets.all(11),
-      decoration:panelDecoration(context,radius:17).copyWith(
+      decoration:panelDecoration(context,radius:DirectoryUi.panelRadius).copyWith(
         border:Border.all(color:tech.featured?accentColor(context).withOpacity(.65):borderColor(context),
           width:tech.featured?1.3:1)),
       child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
@@ -4958,13 +5042,13 @@ class TechnicianCard extends StatelessWidget {
           Expanded(child:Material(color:Colors.transparent,borderRadius:BorderRadius.circular(12),
             clipBehavior:Clip.antiAlias,child:InkWell(onTap:openDetail,child:Padding(padding:const EdgeInsets.symmetric(vertical:2),child:Row(
                 crossAxisAlignment:CrossAxisAlignment.center,children:[
-                  Avatar(tech:tech,size:showCategory?54:58),const SizedBox(width:9),
+                  Avatar(tech:tech,size:56),const SizedBox(width:9),
                   Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     Text(tech.name,style:theme.textTheme.titleMedium?.copyWith(
-                      fontWeight:FontWeight.w700,fontSize:16),maxLines:2,overflow:TextOverflow.ellipsis),
+                      fontWeight:FontWeight.w700,fontSize:DirectoryUi.title),maxLines:2,overflow:TextOverflow.ellipsis),
                     if(showCategory)...[
                       const SizedBox(height:2),
-                      Text(category,style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w600),
+                      Text(category,style:TextStyle(color:accentColor(context),fontSize:DirectoryUi.small,fontWeight:FontWeight.w600),
                         maxLines:2,overflow:TextOverflow.ellipsis),
                     ],
                     if(location.isNotEmpty)...[
@@ -4992,7 +5076,7 @@ class TechnicianCard extends StatelessWidget {
           Material(color:showCategory?theme.scaffoldBackgroundColor:Colors.transparent,shape:const CircleBorder(),
             child:IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,
               icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,
-                size:22,color:saved?const Color(0xFFBF605A):subtleText(context)))),
+                size:DirectoryUi.icon,color:saved?const Color(0xFFBF605A):subtleText(context)))),
         ]),
         if(description.isNotEmpty)...[
           const SizedBox(height:7),
@@ -5265,7 +5349,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
             sharePositionOrigin:box==null?null:box.localToGlobal(Offset.zero)&box.size);
         },icon:const Icon(Icons.share_outlined))),
       ]),
-      body:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
+      body:DirectoryContent(child:ListView(padding:const EdgeInsets.fromLTRB(16,6,16,20),children:[
         if(t.demo)const DemoNotice(),
         CachedDirectoryNotice(snapshot:snapshot),
         CompactTechnicianProfile(tech:t,category:category),
@@ -5278,11 +5362,11 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
         const SizedBox(height:6),
         TextButton.icon(onPressed:_reportBusy||t.demo||!Directory.configured?null:report,
           icon:const Icon(Icons.flag_outlined,size:17),label:const Text('الإبلاغ عن معلومات خاطئة')),
-      ]),
+      ])),
       bottomNavigationBar:SafeArea(top:false,child:Container(
         padding:const EdgeInsets.fromLTRB(16,10,16,12),decoration:BoxDecoration(
           color:Theme.of(context).cardColor,border:Border(top:BorderSide(color:borderColor(context)))),
-        child:TechnicianContactActions(tech:t,detail:true),
+        child:DirectoryContent(child:TechnicianContactActions(tech:t,detail:true)),
       )),
     );
   });
