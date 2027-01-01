@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.30';
-const appReleaseBuild = 830;
+const appVersion = '8.31';
+const appReleaseBuild = 831;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -228,6 +228,12 @@ const defaultHomeRanks=<String,int>{
   'carpentry':3,
   'plumbing':4,
   'cameras':5,
+  'paint':6,
+  'cleaning':7,
+  'washer':8,
+  'networks':9,
+  'metalwork':10,
+  'pests':11,
 };
 
 class ServiceCategory {
@@ -2329,7 +2335,37 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   List<ServiceCategory> get homeCategories{
     final selected=categories.where((c)=>c.rank>0).toList()
       ..sort((a,b){final rank=a.rank.compareTo(b.rank);return rank!=0?rank:a.id.compareTo(b.id);});
-    return selected.take(5).toList();
+    return selected.take(11).toList();
+  }
+  // Only the Home shortcuts use the gold-outline design. Search result
+  // categories and the full service directory retain their existing layouts.
+  Widget _basicServiceTile({required String title,required IconData icon,
+    required VoidCallback onTap,bool all=false}){
+    final theme=Theme.of(context);
+    final dark=isNight(context);
+    final accent=accentColor(context);
+    final fg=all?theme.colorScheme.onPrimary:theme.colorScheme.onSurface;
+    final outline=dark?gold.withOpacity(.40):const Color(0xFFCDBB8D);
+    final circleOutline=all?theme.colorScheme.onPrimary.withOpacity(.55):
+      dark?gold.withOpacity(.42):const Color(0xFFD7C8A4);
+    return Material(
+      color:all?accent:theme.cardColor,
+      shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(20),
+        side:BorderSide(color:all?accent:outline)),
+      clipBehavior:Clip.antiAlias,
+      child:InkWell(onTap:onTap,child:Padding(
+        padding:const EdgeInsets.symmetric(horizontal:5,vertical:7),
+        child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+          Container(width:45,height:45,decoration:BoxDecoration(
+            shape:BoxShape.circle,border:Border.all(color:circleOutline)),
+            child:Icon(icon,color:all?theme.colorScheme.onPrimary:accent,size:23)),
+          const SizedBox(height:6),
+          Text(title,textAlign:TextAlign.center,maxLines:2,
+            overflow:TextOverflow.ellipsis,
+            style:TextStyle(color:fg,fontWeight:FontWeight.w700,fontSize:12.5,height:1.28)),
+        ]),
+      )),
+    );
   }
   Widget categoriesGrid(List<ServiceCategory> list,{bool showAll=false})=>LayoutBuilder(builder:(context,box){
     final scale=MediaQuery.textScalerOf(context).scale(12);
@@ -2337,23 +2373,19 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return GridView.builder(
       padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length+(showAll?1:0),
       gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:9,mainAxisSpacing:9,
-        mainAxisExtent:scale>16?78.0+scale*3:97.0+((scale-12).clamp(0,4)*2.5).toDouble()),
+        mainAxisExtent:showAll
+          ?(scale>16?88.0+scale*3:104.0+((scale-12).clamp(0,4)*2.5).toDouble())
+          :(scale>16?78.0+scale*3:97.0+((scale-12).clamp(0,4)*2.5).toDouble())),
       itemBuilder:(context,i){
         if(showAll&&i==list.length){
-          return Material(color:accentColor(context),borderRadius:BorderRadius.circular(15),clipBehavior:Clip.antiAlias,
-            child:InkWell(onTap:(){
-              serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);
-            },child:Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:6),child:Column(
-              mainAxisAlignment:MainAxisAlignment.center,children:[
-                Icon(Icons.grid_view_rounded,size:30,color:Theme.of(context).colorScheme.onPrimary),
-                const SizedBox(height:6),
-                Text('جميع الخدمات',textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
-                  style:TextStyle(color:Theme.of(context).colorScheme.onPrimary,fontSize:13,fontWeight:FontWeight.w800)),
-              ],
-            ))),
-          );
+          return _basicServiceTile(
+            title:'جميع الخدمات',icon:Icons.grid_view_rounded,all:true,
+            onTap:(){serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);});
         }
         final c=list[i];
+        if(showAll)return _basicServiceTile(
+          title:c.name,icon:iconMap[c.icon]??Icons.home_repair_service_outlined,
+          onTap:()=>openCategory(c));
         return Material(
           color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(15),clipBehavior:Clip.antiAlias,
           child:InkWell(onTap:()=>openCategory(c),child:Container(
