@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.31';
-const appReleaseBuild = 831;
+const appVersion = '8.32';
+const appReleaseBuild = 832;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2623,8 +2623,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ]),
     ],
   );
-  @override Widget build(BuildContext context)=>Scaffold(
-    appBar:AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(CircleNav.labels[tab]),actions:[
+  // The Home header is left-to-right for the English brand; the Arabic
+  // content, navigation and all other app bars retain their RTL layout.
+  PreferredSizeWidget _directoryAppBar(){
+    final bar=AppBar(centerTitle:tab!=0,title:tab==0?const Brand():Text(CircleNav.labels[tab]),actions:[
       ValueListenableBuilder<NoticeInbox>(valueListenable:_noticeInbox,builder:(context,state,_)=>
         IconButton(tooltip:state.unread>0?'الإشعارات: ${state.unread} جديدة':'الإشعارات',
           onPressed:openNotices,icon:Stack(clipBehavior:Clip.none,children:[
@@ -2639,7 +2641,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ]))),
       if(tab==0) Padding(padding:const EdgeInsetsDirectional.only(end:9),child:IconButton(
         tooltip:'تحديث البيانات',onPressed:_refreshingDirectory?null:load,icon:_refreshingDirectory?const SizedBox(width:22,height:22,child:CircularProgressIndicator(strokeWidth:2)):const Icon(Icons.refresh_rounded))),
-    ]),
+    ]);
+    if(tab!=0)return bar;
+    return PreferredSize(preferredSize:bar.preferredSize,
+      child:Directionality(textDirection:TextDirection.ltr,child:bar));
+  }
+  @override Widget build(BuildContext context)=>Scaffold(
+    appBar:_directoryAppBar(),
     // Preferences and technician entry points remain available when the
     // public directory is unavailable; all existing server checks still apply.
     body:tab==4&&(_maintenanceMode||!_serviceStatusKnown||loading||error!=null)?settingsPage()
