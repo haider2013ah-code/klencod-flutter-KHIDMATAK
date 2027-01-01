@@ -3,7 +3,7 @@ import 'dart:convert';
 import 'dart:math' show Random;
 import 'dart:typed_data';
 import 'dart:ui' show PlatformDispatcher,ImageFilter;
-import 'package:flutter/foundation.dart' show kReleaseMode, compute, LicenseRegistry, LicenseEntryWithLineBreaks;
+import 'package:flutter/foundation.dart' show kReleaseMode, kIsWeb, defaultTargetPlatform, TargetPlatform, compute, LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
@@ -63,15 +63,17 @@ class DirectoryContent extends StatelessWidget {
   );
 }
 
-// Match the app backdrop and prevent the platform's default grey contrast
-// scrim on edge-to-edge Android builds. Legacy builds use the explicit color.
+// Let the existing themed app backdrop paint behind Android system bars.
+// SafeArea and AppBar protect the controls; keep explicit colors elsewhere.
+bool _androidEdgeToEdge=false;
 SystemUiOverlayStyle themedSystemBars(Brightness brightness,Color background){
   final dark=brightness==Brightness.dark;
+  final barColor=_androidEdgeToEdge?Colors.transparent:background;
   return SystemUiOverlayStyle(
-    statusBarColor:background,statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
+    statusBarColor:barColor,statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
     statusBarBrightness:dark?Brightness.dark:Brightness.light,
     systemStatusBarContrastEnforced:false,
-    systemNavigationBarColor:background,systemNavigationBarDividerColor:background,
+    systemNavigationBarColor:barColor,systemNavigationBarDividerColor:barColor,
     systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark,
     systemNavigationBarContrastEnforced:false,
   );
@@ -167,8 +169,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.35';
-const appReleaseBuild = 835;
+const appVersion = '8.37';
+const appReleaseBuild = 837;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -316,21 +318,27 @@ class BannerAd {
     return u!=null&&u.scheme=='https'&&u.host.isNotEmpty&&u.userInfo.isEmpty?u:null;
   }
 }
-// Customer-facing announcements. These are fetched while the app is open;
-// no FCM token, customer login, or personal account data is required.
+// The in-app inbox merges public announcements with locally constructed
+// update and private application notices. The public table cannot create
+// a private action or contain the owner's secret tracking capability.
 class AppNotice {
   final String id,title,message,kind;
   final DateTime? createdAt;
+  final String? trackingCode;
   const AppNotice({required this.id,required this.title,required this.message,
-    required this.kind,this.createdAt});
+    required this.kind,this.createdAt,this.trackingCode});
   factory AppNotice.fromJson(Map<String,dynamic> j)=>AppNotice(
     id:j['id'].toString(),title:j['title'] as String,message:j['message'] as String,
-    kind:j['kind'] as String? ?? 'announcement',
+    kind:const ['alert','offer','announcement'].contains(j['kind'])?j['kind'] as String:'announcement',
     createdAt:DateTime.tryParse(j['created_at']?.toString()??'')?.toLocal(),
   );
-  String get label=>kind=='alert'?'تنبيه':kind=='offer'?'عرض':'إعلان';
-  IconData get icon=>kind=='alert'?Icons.info_outline_rounded:
-    kind=='offer'?Icons.local_offer_outlined:Icons.campaign_outlined;
+  String get label=>switch(kind){
+    'update'=>'تحديث التطبيق','application'=>'طلب الانضمام','alert'=>'تنبيه','offer'=>'عرض',_=>'إعلان',
+  };
+  IconData get icon=>switch(kind){
+    'update'=>Icons.system_update_alt_rounded,'application'=>Icons.assignment_turned_in_outlined,
+    'alert'=>Icons.info_outline_rounded,'offer'=>Icons.local_offer_outlined,_=>Icons.campaign_outlined,
+  };
 }
 class NoticeInbox {
   final List<AppNotice> items;
@@ -668,6 +676,8 @@ class DirectoryIndex {
   String? _lastRegion,_lastRegionQuery,_lastCategory,_lastCategoryArea,_lastCategoryQuery;
   List<Technician> _lastRegionResults=const <Technician>[];
   List<Technician> _lastCategoryResults=const <Technician>[];
+  String? _lastBroaderArea,_lastBroaderQuery;
+  bool _lastBroaderMatch=false;
   DirectoryIndex(List<ServiceCategory> categories,List<Technician> technicians){
     for(final category in categories){
       _categories[category.id]=category;
@@ -719,6 +729,14 @@ class DirectoryIndex {
     _lastRegionResults=terms.isEmpty?entries:entries.where((t)=>matchesTechnician(t,terms)).toList();
     _lastRegion=area;_lastRegionQuery=query;
     return _lastRegionResults;
+  }
+  bool hasBroaderMatch(String area,List<String> terms){
+    if(area==allAreas||terms.isEmpty)return false;
+    final query=terms.join(' ');
+    if(_lastBroaderArea==area&&_lastBroaderQuery==query)return _lastBroaderMatch;
+    _lastBroaderMatch=_all.any((t)=>!inRegion(t,area)&&matchesTechnician(t,terms));
+    _lastBroaderArea=area;_lastBroaderQuery=query;
+    return _lastBroaderMatch;
   }
   List<Technician> searchCategory(String id,String area,List<String> terms){
     final query=terms.join(' ');
@@ -1178,6 +1196,19 @@ Future<void> main() async {
     yield LicenseEntryWithLineBreaks(const ['Tajawal'],license);
   });
   final prefs = await SharedPreferences.getInstance();
+  // Also opt in explicitly on Android builds that do not enable edge-to-edge
+  // automatically. A device/platform failure must not block opening the app.
+  if(!kIsWeb&&defaultTargetPlatform==TargetPlatform.android){
+    try{
+      await SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+      _androidEdgeToEdge=true;
+    }catch(_){}
+  }
+  final storedMode=prefs.getString('mode');
+  final initialBrightness=storedMode==ThemeMode.dark.name?Brightness.dark:
+    storedMode==ThemeMode.light.name?Brightness.light:PlatformDispatcher.instance.platformBrightness;
+  SystemChrome.setSystemUIOverlayStyle(themedSystemBars(initialBrightness,
+    initialBrightness==Brightness.dark?night:paper));
   AppHealth.init(prefs);
   AppAnalytics.init(prefs);
   FlutterError.onError=(details){
@@ -1294,7 +1325,11 @@ class _KhidmatakState extends State<Khidmatak> {
         child:ColoredBox(color:theme.scaffoldBackgroundColor,
           child:Stack(fit:StackFit.expand,children:[
         AbsorbPointer(absorbing:_showSplash,
-          child:ExcludeSemantics(excluding:_showSplash,child:child??const SizedBox.expand())),
+          child:ExcludeSemantics(excluding:_showSplash,
+            // Consume bottom/side system insets once for every Android route.
+            // App bars and onboarding already handle the top status inset.
+            child:_androidEdgeToEdge?SafeArea(top:false,child:child??const SizedBox.expand())
+              :child??const SizedBox.expand())),
         Positioned.fill(child:IgnorePointer(ignoring:!_showSplash,
           child:AnimatedSwitcher(
             duration:reduceMotion?Duration.zero:const Duration(milliseconds:180),
@@ -2062,7 +2097,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _checkingUpdate=false;
   final ValueNotifier<UpdateCheckState> _updateCheckState=ValueNotifier(const UpdateCheckState());
   final ValueNotifier<NoticeInbox> _noticeInbox=ValueNotifier(const NoticeInbox());
-  bool _loadingNotices=false;
+  bool _loadingNotices=false,_publicNoticesFailed=false,_decisionNoticesFailed=false;
+  List<AppNotice> _publicNotices=const [];
+  final Map<String,ApplicationDecisionNotice> _decisionNotices={};
+  DateTime? _lastDecisionPoll;
+  String get _decisionCacheKey=>'khidmatak.private.application_notices.v1.$apiUrl';
   bool _maintenanceMode=false;
   bool _serviceStatusKnown=false;
   bool _foreground=true;
@@ -2102,17 +2141,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _foreground=WidgetsBinding.instance.lifecycleState==null ||
         WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
     _cache=LocalDataCache(widget.prefs);
-    if(!demo)_restoreCache();
+    if(!demo){
+      _restoreCache();
+      _restoreDecisionNotices();
+      _publishNotices();
+    }
+    ApplicationTrackingStore.changes.addListener(_trackingCodesChanged);
     unawaited(load());
     _statusTimer=Timer.periodic(Duration(seconds:55+Random().nextInt(21)),(_){
       if(!_foreground||!mounted)return;
       unawaited(AppHealth.flush());
+      // The inbox does not depend on a successfully downloaded directory.
+      // Status checks only run while the app is in the foreground.
+      unawaited(loadNotices());
+      unawaited(checkForUpdate());
       final snapshot=_directory.value;
       final refreshDue=!demo&&!LocalDataCache.fresh(snapshot?.updatedAt,const Duration(minutes:5));
       if(snapshot?.cached==true||error!=null||_adsFailed||refreshDue){
         if(_retryDue)unawaited(load(automatic:true)); // Spread retries after network failure.
-      }else{
-        unawaited(checkForUpdate());unawaited(loadNotices());
       }
     });
   }
@@ -2120,6 +2166,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _foreground=state==AppLifecycleState.resumed;
     if(_foreground&&mounted){
       unawaited(AppHealth.flush());
+      unawaited(loadNotices());
+      unawaited(checkForUpdate());
       final snapshot=_directory.value;
       // Do not download the full directory and advert list again just because
       // the customer briefly switched to the phone dialer or WhatsApp.
@@ -2127,18 +2175,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       final recent=!demo&&snapshot!=null&&!snapshot.cached&&error==null&&!_adsFailed&&
         LocalDataCache.fresh(snapshot.updatedAt,const Duration(seconds:60))&&
         LocalDataCache.fresh(_adsAt,const Duration(seconds:60));
-      if(!recent){if(_retryDue)unawaited(load(automatic:true));}
-      else{
-        unawaited(checkForUpdate());
-        if(_noticeInbox.value.failed||!LocalDataCache.fresh(_noticesAt,const Duration(seconds:60))){
-          unawaited(loadNotices());
-        }
-      }
+      if(!recent&&_retryDue)unawaited(load(automatic:true));
     }
   }
   @override void dispose(){
     _statusTimer?.cancel();
     _slowDirectoryTimer?.cancel();
+    ApplicationTrackingStore.changes.removeListener(_trackingCodesChanged);
     _noticeInbox.dispose();
     _updateCheckState.dispose();
     _directory.dispose();
@@ -2179,7 +2222,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       try{
         final notices=LocalDataCache.rows(savedNotices.data['rows']).map(AppNotice.fromJson).toList();
         _noticesAt=savedNotices.savedAt;
-        _noticeInbox.value=NoticeInbox(items:notices,readIds:_noticeInbox.value.readIds,failed:true);
+        _publicNotices=notices;
+        _publicNoticesFailed=true;
       }catch(_){}
     }
   }
@@ -2239,31 +2283,140 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       debugPrint('KHIDMATAK: ads unavailable');
     }finally{_loadingAds=false;}
   }
-  Future<void> loadNotices() async {
-    if(!mounted||demo||_loadingNotices)return;
-    _loadingNotices=true;
-    final before=_noticeInbox.value;
-    _noticeInbox.value=NoticeInbox(items:before.items,readIds:before.readIds,loading:true);
+  void _publishNotices(){
+    if(!mounted)return;
+    final codes=ApplicationTrackingStore.fromPrefs(widget.prefs).toSet();
+    final decisions=<AppNotice>[
+      for(final entry in _decisionNotices.entries)
+        if(codes.contains(entry.key))entry.value.toNotice(entry.key),
+    ]..sort((a,b)=>(b.createdAt??DateTime.fromMillisecondsSinceEpoch(0))
+      .compareTo(a.createdAt??DateTime.fromMillisecondsSinceEpoch(0)));
+    final update=_availableUpdate;
+    final items=<AppNotice>[
+      if(update!=null&&update.build>appReleaseBuild&&update.download!=null)
+        AppNotice(id:'update:${update.build}',kind:'update',
+          title:'يتوفر تحديث جديد',message:'الإصدار ${update.version}'
+            '${update.message.isEmpty?'':'\n${update.message}'}'),
+      ...decisions,..._publicNotices,
+    ];
+    _noticeInbox.value=NoticeInbox(items:items,readIds:_noticeInbox.value.readIds,
+      loading:_loadingNotices,failed:_publicNoticesFailed||_decisionNoticesFailed);
+  }
+  void _restoreDecisionNotices(){
+    try{
+      final raw=widget.prefs.getString(_decisionCacheKey);
+      if(raw==null)return;
+      final data=jsonDecode(raw);
+      if(data is! Map)return;
+      // Only restore entries whose owner capability remains saved locally.
+      for(final code in ApplicationTrackingStore.fromPrefs(widget.prefs)){
+        final record=ApplicationDecisionNotice.fromLocal(data[code]);
+        if(record!=null)_decisionNotices[code]=record;
+      }
+    }catch(_){}
+    unawaited(_saveDecisionNotices());
+  }
+  Future<void> _saveDecisionNotices() async{
+    final codes=ApplicationTrackingStore.fromPrefs(widget.prefs).toSet();
+    _decisionNotices.removeWhere((code,_)=>!codes.contains(code));
+    try{
+      if(_decisionNotices.isEmpty)await widget.prefs.remove(_decisionCacheKey);
+      else await widget.prefs.setString(_decisionCacheKey,jsonEncode({
+        for(final e in _decisionNotices.entries)e.key:e.value.toLocal(),
+      }));
+    }catch(_){}
+  }
+  void _trackingCodesChanged(){
+    if(!mounted)return;
+    _lastDecisionPoll=null;
+    if(ApplicationTrackingStore.fromPrefs(widget.prefs).isEmpty)_decisionNoticesFailed=false;
+    // Forgetting a capability removes both its notification and local cache.
+    unawaited(_saveDecisionNotices());
+    _publishNotices();
+    if(_foreground)unawaited(loadNotices());
+  }
+  Future<void> _loadPublicNotices() async {
     try{
       final rows=await Directory.getRows('khidmatak_notices',{
         'select':'id,title,message,kind,created_at','active':'eq.true',
         'order':'created_at.desc,id.desc','limit':'100',
       },requestTimeout:const Duration(seconds:8));
       if(!mounted)return;
-      final items=rows.map(AppNotice.fromJson).toList();
+      _publicNotices=rows.map(AppNotice.fromJson).toList();
       _noticesAt=DateTime.now();
-      _noticeInbox.value=NoticeInbox(items:items,readIds:_noticeInbox.value.readIds);
+      _publicNoticesFailed=false;
       unawaited(_cache.write('notices',{'rows':rows},_noticesAt!));
     }catch(e){
-      // Optional module: a missing migration or network failure never breaks
-      // the directory. Keep recent messages unless access is explicitly denied.
       if(mounted){
         final keep=!LocalDataCache.accessDenied(e)&&LocalDataCache.fresh(_noticesAt,LocalDataCache.directoryLifetime);
-        if(!keep){_noticesAt=null;unawaited(_cache.clear('notices'));}
-        _noticeInbox.value=NoticeInbox(items:keep?_noticeInbox.value.items:const [],
-          readIds:_noticeInbox.value.readIds,failed:true);
+        if(!keep){_publicNotices=const [];_noticesAt=null;unawaited(_cache.clear('notices'));}
+        _publicNoticesFailed=true;
       }
-    }finally{_loadingNotices=false;}
+    }finally{if(mounted)_publishNotices();}
+  }
+  Future<void> _refreshApplicationNotices({required bool manual}) async{
+    final codes=ApplicationTrackingStore.fromPrefs(widget.prefs);
+    if(codes.isEmpty){
+      _decisionNoticesFailed=false;
+      if(_decisionNotices.isNotEmpty)await _saveDecisionNotices();
+      return;
+    }
+    // Poll pending applications approximately every 2–3 minutes, and known
+    // decisions less often. Refreshing the inbox permits a sooner check.
+    final unresolved=codes.any((code)=>!_decisionNotices.containsKey(code));
+    final minimum=manual?const Duration(seconds:15):
+      unresolved?const Duration(minutes:2):const Duration(minutes:10);
+    final last=_lastDecisionPoll;
+    if(last!=null&&DateTime.now().difference(last)<minimum)return;
+    _lastDecisionPoll=DateTime.now();
+    _decisionNoticesFailed=false;
+    final client=http.Client();
+    try{
+      for(final code in codes){
+        if(!mounted||!_foreground)break;
+        if(!ApplicationTrackingStore.fromPrefs(widget.prefs).contains(code))continue;
+        // The existing protected tracking RPC verifies the random code.
+        // Never put this code in a public notification, URL, log or read ID.
+        final response=await client.post(Directory.endpoint('rpc/khidmatak_application_tracking'),
+          headers:Directory.headers,body:jsonEncode({'p_tracking_code':code}))
+          .timeout(const Duration(seconds:8));
+        if(!mounted)return;
+        if(response.statusCode!=200){
+          _decisionNoticesFailed=true;
+          break; // Avoid hammering the server on errors or rate limits.
+        }
+        final result=ApplicationTrackingResult.parse(jsonDecode(response.body));
+        if(!ApplicationTrackingStore.fromPrefs(widget.prefs).contains(code))continue;
+        if(result.status=='approved'||result.status=='rejected'){
+          _decisionNotices[code]=ApplicationDecisionNotice.fromResult(result,_decisionNotices[code]);
+        }else{
+          _decisionNotices.remove(code);
+        }
+        _publishNotices();
+      }
+    }catch(_){if(mounted)_decisionNoticesFailed=true;}
+    finally{
+      client.close();
+      if(mounted){
+        await _saveDecisionNotices();
+        if(mounted)_publishNotices();
+      }
+    }
+  }
+  Future<void> loadNotices({bool manual=false}) async {
+    if(!mounted||demo||!_foreground||_loadingNotices)return;
+    _loadingNotices=true;_publishNotices();
+    try{
+      await Future.wait<void>([
+        if(manual||_publicNoticesFailed||!LocalDataCache.fresh(_noticesAt,const Duration(seconds:60)))
+          _loadPublicNotices(),
+        _refreshApplicationNotices(manual:manual),
+        if(manual)checkForUpdate(showFeedback:false),
+      ]);
+    }finally{
+      _loadingNotices=false;
+      if(mounted)_publishNotices();
+    }
   }
   void markNoticesRead(Iterable<String> ids){
     if(!mounted)return;
@@ -2276,9 +2429,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try{await widget.prefs.setStringList('notice_read_ids',ids.toList());}catch(_){}
   }
   void openNotices(){
-    unawaited(loadNotices());
+    unawaited(loadNotices(manual:true));
     Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NoticeCenter(
-      inbox:_noticeInbox,onRefresh:loadNotices,onRead:markNoticesRead,
+      inbox:_noticeInbox,onRefresh:()=>loadNotices(manual:true),onRead:markNoticesRead,
+      onAction:(notice){
+        if(notice.kind=='update'){openUpdatesPage();return;}
+        final code=notice.trackingCode;
+        if(notice.kind=='application'&&code!=null&&
+            ApplicationTrackingStore.fromPrefs(widget.prefs).contains(code)){
+          Navigator.of(context).push(MaterialPageRoute<void>(
+            builder:(_)=>ApplicationTrackingPage(initialCode:code)));
+        }
+      },
     )));
   }
   Future<void> load({bool automatic=false}) async {
@@ -2357,10 +2519,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _slowDirectoryTimer?.cancel();
       if(mounted){
         setState((){loading=false;_slowDirectory=false;});
-        if(_directory.value!=null&&!demo){
-          if(refreshAds)unawaited(loadAds());
-          if(refreshNotices)unawaited(loadNotices());
-        }
+        if(_directory.value!=null&&!demo&&refreshAds)unawaited(loadAds());
+        if(!demo&&refreshNotices)unawaited(loadNotices());
         unawaited(AppHealth.flush());
       }
     }
@@ -2400,6 +2560,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if(enteringMaintenance&&tab!=2&&tab!=4)tab=0;
         if(manual)_dismissedUpdateBuild=null;
       });
+      // The build number is a stable local notification ID; an already read
+      // update does not increment the badge again on periodic checks.
+      _publishNotices();
       // Close open directory routes when maintenance begins. This is a UI gate,
       // not a server-side data access restriction or an outage simulation.
       if(enteringMaintenance)Navigator.of(context).popUntil((route)=>route.isFirst);
@@ -2490,6 +2653,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget techCard(Technician t)=>TechnicianCard(key:ValueKey(t.id),tech:t,category:categoryName(t.categoryId),saved:favorites.contains(t.id),
     onFavorite:()=>toggleFavorite(t.id),onDetail:()=>details(t));
   void openCategory(ServiceCategory c){
+    FocusManager.instance.primaryFocus?.unfocus();
     Navigator.push(context,MaterialPageRoute(builder:(_)=>CategoryPage(category:c,directory:_directory,
       initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
       onFilters:(a){setState((){area=validRegionFilter(a);_homeVisible=20;});saveFilters();})));
@@ -2638,15 +2802,27 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       },
     );
   });
+  void _clearHomeSearch({bool dismissKeyboard=false}){
+    if(dismissKeyboard)FocusManager.instance.primaryFocus?.unfocus();
+    search.clear();setState((){query='';_homeVisible=20;});
+  }
+  void _searchAllAreas(){
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState((){area=allAreas;_homeVisible=20;});saveFilters();
+  }
   Widget homePage(){
     final terms=directorySearchTerms(query);
     final index=_directory.value?.index;
     final matchingCategories=terms.isEmpty||index==null?<ServiceCategory>[]:categories
       .where((c)=>index.matchesCategory(c,terms)).toList();
     final results=terms.isEmpty||index==null?<Technician>[]:index.searchRegion(area,terms);
+    // Suggest broadening only when there is a real match in another area.
+    // This uses the existing in-memory directory, without another network call.
+    final canBroaden=index!=null&&results.isEmpty&&index.hasBroaderMatch(area,terms);
     return RefreshIndicator(onRefresh:load,child:CustomScrollView(
       key:const PageStorageKey<String>('home-directory-list'),
       physics:const AlwaysScrollableScrollPhysics(),
+      keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
       slivers:[
         SliverPadding(
           padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,3,DirectoryUi.pageInset,0),
@@ -2663,13 +2839,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             locationPanel(compact:true),
             const SizedBox(height:6),
             TextField(controller:search,style:const TextStyle(fontSize:DirectoryUi.body),
+              textInputAction:TextInputAction.search,
+              onSubmitted:(_)=>FocusManager.instance.primaryFocus?.unfocus(),
               onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
               decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
                 contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:9),
                 prefixIconConstraints:const BoxConstraints(minWidth:42,minHeight:44),
                 prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
-                suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},
-                  icon:const Icon(Icons.close)))),
+                suffixIcon:query.isEmpty?null:IconButton(tooltip:'مسح البحث',
+                  onPressed:()=>_clearHomeSearch(),icon:const Icon(Icons.close)))),
             const SizedBox(height:9),
             if(terms.isEmpty)...[
               Text('الخدمات الأساسية',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontSize:19,height:1.3)),
@@ -2688,9 +2866,36 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           SliverPadding(
             padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,0,DirectoryUi.pageInset,16),
             sliver:SliverList(delegate:SliverChildListDelegate([
-              if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
-              if(matchingCategories.isEmpty&&results.isEmpty)const EmptyState(text:'لا توجد نتائج مطابقة'),
-              ...results.take(_homeVisible).map(techCard),
+              if(matchingCategories.isNotEmpty)...[
+                if(results.isNotEmpty)...[
+                  Text('الخدمات',style:Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height:7),
+                ],
+                categoriesGrid(matchingCategories),const SizedBox(height:12),
+              ],
+              if(results.isNotEmpty)...[
+                SectionLabel('الفنيين',trailing:Container(
+                  padding:const EdgeInsets.symmetric(horizontal:10,vertical:4),
+                  decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(9)),
+                  child:Text('${results.length} فني',style:TextStyle(color:accentColor(context),
+                    fontWeight:FontWeight.w700,fontSize:12)))),
+                const SizedBox(height:8),
+                ...results.take(_homeVisible).map(techCard),
+              ]else...[
+                if(matchingCategories.isEmpty)
+                  EmptyState(text:area==allAreas?'لا توجد نتائج مطابقة.':'لا توجد نتائج مطابقة في المنطقة المحددة.')
+                else
+                  Padding(padding:const EdgeInsets.symmetric(vertical:6),
+                    child:Text(area==allAreas?'لا يوجد فنيون مطابقون حالياً.':'لا يوجد فنيون مطابقون في المنطقة المحددة.',
+                      textAlign:TextAlign.center,
+                      style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
+                if(canBroaden)
+                  FilledButton.icon(onPressed:_searchAllAreas,icon:const Icon(Icons.location_on_outlined),
+                    label:const Text('البحث في جميع المناطق')),
+                if(matchingCategories.isEmpty)
+                  TextButton.icon(onPressed:()=>_clearHomeSearch(dismissKeyboard:true),
+                    icon:const Icon(Icons.close_rounded),label:const Text('مسح البحث')),
+              ],
               if(results.length>_homeVisible)OutlinedButton(onPressed:()=>setState(()=>_homeVisible+=20),
                 child:const Text('عرض المزيد')),
             ])),
@@ -2950,13 +3155,20 @@ class NoticeCenter extends StatelessWidget {
   final ValueNotifier<NoticeInbox> inbox;
   final Future<void> Function() onRefresh;
   final ValueChanged<Iterable<String>> onRead;
-  const NoticeCenter({super.key,required this.inbox,required this.onRefresh,required this.onRead});
+  final ValueChanged<AppNotice> onAction;
+  const NoticeCenter({super.key,required this.inbox,required this.onRefresh,
+    required this.onRead,required this.onAction});
   void openNotice(BuildContext context,AppNotice notice){
     onRead([notice.id]);
     showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
       title:Text(notice.title),
       content:SingleChildScrollView(child:Text(notice.message,style:Theme.of(ctx).textTheme.bodyMedium?.copyWith(height:1.75))),
-      actions:[TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق'))],
+      actions:[
+        TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق')),
+        if(notice.kind=='update'||notice.kind=='application')
+          FilledButton(onPressed:(){Navigator.pop(ctx);onAction(notice);},
+            child:Text(notice.kind=='update'?'عرض التحديث':'متابعة الطلب')),
+      ],
     ));
   }
   @override Widget build(BuildContext context)=>ValueListenableBuilder<NoticeInbox>(
@@ -2976,7 +3188,7 @@ class NoticeCenter extends StatelessWidget {
           if(state.failed)...[
             Container(padding:const EdgeInsets.all(12),decoration:panelDecoration(context),child:Row(children:[
               Icon(Icons.cloud_off_outlined,color:subtleText(context)),const SizedBox(width:8),
-              Expanded(child:Text(state.items.isEmpty?'تعذر تحميل الإشعارات. اسحب للتحديث.':'تعذر التحديث. يتم عرض آخر الرسائل المحمّلة.',
+              Expanded(child:Text(state.items.isEmpty?'تعذر تحميل الإشعارات. اسحب للتحديث.':'تعذر تحديث بعض الإشعارات. يتم عرض النتائج المتاحة.',
                 style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
             ])),const SizedBox(height:12),
           ],
@@ -3117,6 +3329,7 @@ String displayApplicationTrackingCode(String code)=>
 
 class ApplicationTrackingStore{
   static const key='kh_application_tracking_codes_v1';
+  static final ValueNotifier<int> changes=ValueNotifier(0);
   static List<String> fromPrefs(SharedPreferences prefs){
     final list=prefs.getStringList(key)??const <String>[];
     return list.map(normalizeApplicationTrackingCode).whereType<String>().toSet().take(10).toList();
@@ -3127,11 +3340,17 @@ class ApplicationTrackingStore{
     final normalized=normalizeApplicationTrackingCode(code);
     if(normalized==null)return false;
     final prefs=await SharedPreferences.getInstance();
-    return prefs.setStringList(key,[normalized,...fromPrefs(prefs).where((v)=>v!=normalized)].take(10).toList());
+    final old=fromPrefs(prefs);
+    final saved=await prefs.setStringList(key,[normalized,...old.where((v)=>v!=normalized)].take(10).toList());
+    if(saved&&!old.contains(normalized))changes.value++;
+    return saved;
   }
   static Future<bool> forget(String code) async{
     final prefs=await SharedPreferences.getInstance();
-    return prefs.setStringList(key,fromPrefs(prefs).where((v)=>v!=code).toList());
+    final old=fromPrefs(prefs);
+    final saved=await prefs.setStringList(key,old.where((v)=>v!=code).toList());
+    if(saved&&old.contains(code))changes.value++;
+    return saved;
   }
 }
 
@@ -3151,6 +3370,41 @@ class ApplicationTrackingResult{
     return ApplicationTrackingResult(status,reason,parseDate(raw['created_at']),parseDate(raw['reviewed_at']),
       status=='approved'&&raw['published']==true);
   }
+}
+
+// Private, device-local decision history. A random local ID is independent
+// of the secret tracking code and is safe to keep in notice_read_ids.
+// Cache only the status, publication flag and dates, never names or details.
+class ApplicationDecisionNotice{
+  final String localId,status;
+  final DateTime? reviewed;
+  final DateTime date;
+  final bool published;
+  const ApplicationDecisionNotice(this.localId,this.status,this.reviewed,this.date,this.published);
+  factory ApplicationDecisionNotice.fromResult(ApplicationTrackingResult result,ApplicationDecisionNotice? prior){
+    final same=prior!=null&&prior.status==result.status&&prior.reviewed==result.reviewed;
+    return ApplicationDecisionNotice(same?prior!.localId:createApplicationTrackingCode(),
+      result.status,result.reviewed,result.reviewed??result.created??(same?prior!.date:DateTime.now()),result.published);
+  }
+  static ApplicationDecisionNotice? fromLocal(dynamic raw){
+    if(raw is! Map)return null;
+    final id=raw['id'],status=raw['status'];
+    if(id is! String||normalizeApplicationTrackingCode(id)!=id||
+      (status!='approved'&&status!='rejected'))return null;
+    final date=DateTime.tryParse(raw['date']?.toString()??'')?.toLocal();
+    if(date==null)return null;
+    return ApplicationDecisionNotice(id,status as String,
+      DateTime.tryParse(raw['reviewed']?.toString()??'')?.toLocal(),date,
+      raw['published']==true);
+  }
+  Map<String,dynamic> toLocal()=>{'id':localId,'status':status,
+    'reviewed':reviewed?.toUtc().toIso8601String(),'date':date.toUtc().toIso8601String(),'published':published};
+  AppNotice toNotice(String ownerCode)=>AppNotice(id:'application:$localId',kind:'application',
+    title:status=='approved'?'تم قبول طلب الانضمام':'تمت مراجعة طلب الانضمام',
+    message:status=='approved'?(published?'تم قبول طلبك ونشر ملفك في دليل خدماتك.':
+      'تمت الموافقة على طلبك. افتح المتابعة للتحقق من حالة النشر.'):
+      'لم تتم الموافقة على طلبك. افتح المتابعة للاطلاع على التفاصيل.',
+    createdAt:date,trackingCode:ownerCode);
 }
 
 class ApplicationTrackingCard extends StatelessWidget{
@@ -4891,21 +5145,26 @@ class UpdateNotice extends StatelessWidget {
   );
 }
 
+// Approved 07: sculpted dark console, shallow recessed inactive wells,
+ // and a raised champagne-gold medallion. Lightweight Flutter decoration;
+ // no raster artwork, 3D engine, or extra network dependencies.
 class CircleNav extends StatelessWidget {
   final int index;
   final ValueChanged<int> onSelect;
   const CircleNav({super.key,required this.index,required this.onSelect});
   static const icons=[Icons.home_outlined,Icons.grid_view_outlined,
     Icons.handyman_outlined,Icons.favorite_border_rounded,Icons.settings_outlined];
+  static const activeIcons=[Icons.home_rounded,Icons.grid_view_rounded,
+    Icons.handyman_rounded,Icons.favorite_rounded,Icons.settings_rounded];
   static const labels=['الرئيسية','الأقسام','للفنيين','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context){
     const iconBand=44.0;
     const labelSize=DirectoryUi.navLabel;
     final scaled=MediaQuery.textScalerOf(context).scale(labelSize);
+    final dark=isNight(context);
+    final accent=accentColor(context);
+    final motion=MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:220);
     return LayoutBuilder(builder:(context,outer){
-      // When the system font becomes too wide for five labels, keep all
-      // five targets and show the selected label on its own full-width line.
-      // Every target still exposes its Arabic name to screen readers/tooltips.
       final availableSlot=(outer.maxWidth-12)/icons.length;
       final compactLabels=availableSlot<scaled*4.3;
       final labelHeight=(scaled*1.35).ceilToDouble();
@@ -4913,38 +5172,77 @@ class CircleNav extends StatelessWidget {
         height:iconBand+labelHeight+10,
         padding:const EdgeInsets.symmetric(horizontal:5,vertical:4),
         decoration:BoxDecoration(
-          color:isNight(context)?darkSurface:Colors.white,
-          borderRadius:BorderRadius.circular(36),
-          border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
-          boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
-            blurRadius:20,offset:const Offset(0,6))]),
+          gradient:LinearGradient(begin:Alignment.topCenter,end:Alignment.bottomCenter,
+            colors:dark?const [Color(0xFF353A38),Color(0xFF202524),Color(0xFF151918)]
+              :const [Color(0xFFFFFFFF),Color(0xFFF9F7F1),Color(0xFFE9E3D7)],
+            stops:const [0,.38,1]),
+          borderRadius:BorderRadius.circular(26),
+          border:Border.all(color:dark?const Color(0xFFB99A5B):const Color(0xFFD4C093),width:1),
+          boxShadow:[
+            BoxShadow(color:dark?const Color(0xFF0A0C0B):const Color(0xFFE1DACB),
+              blurRadius:0,offset:const Offset(0,3)),
+            BoxShadow(color:Colors.black.withOpacity(dark ? .21 : .09),blurRadius:9,offset:const Offset(0,5)),
+          ]),
         child:LayoutBuilder(builder:(context,c){
           final slot=c.maxWidth/icons.length;
           final diameter=(slot-8).clamp(0.0,40.0).toDouble();
+          final wellWidth=(slot-4).clamp(0.0,54.0).toDouble();
+          final iconSize=DirectoryUi.navIcon.clamp(0.0,diameter*.76).toDouble();
           Widget label(int i)=>Text(labels[i],textAlign:TextAlign.center,
             maxLines:1,overflow:TextOverflow.ellipsis,
             style:TextStyle(fontSize:labelSize,fontWeight:i==index?FontWeight.w700:FontWeight.w400,
-              height:1.15,color:i==index?accentColor(context):subtleText(context)));
-          return Stack(alignment:Alignment.center,children:[
+              height:1.15,color:i==index?accent:subtleText(context)));
+          return Stack(clipBehavior:Clip.none,alignment:Alignment.center,children:[
+            Positioned(top:0,left:0,right:0,height:iconBand,child:Row(
+              textDirection:TextDirection.rtl,children:List.generate(icons.length,(i)=>
+                Expanded(child:Center(child:AnimatedOpacity(
+                  duration:motion,opacity:i==index?0:1,
+                  child:Container(width:wellWidth,height:34,decoration:BoxDecoration(
+                    borderRadius:BorderRadius.circular(18),
+                    gradient:LinearGradient(begin:Alignment.topCenter,end:Alignment.bottomCenter,
+                      colors:dark?const [Color(0xFF101412),Color(0xFF262C29)]
+                        :const [Color(0xFFE3DED4),Color(0xFFFAF8F3)]),
+                    border:Border.all(color:dark?const Color(0xFF323936):const Color(0xFFE1D9CA)),
+                  )),
+                )))),
+            )),
             AnimatedPositioned(
-              duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),
-              curve:Curves.easeInOutCubic,
-              right:slot*index+(slot-diameter)/2,top:(iconBand-diameter)/2,
+              duration:motion,curve:Curves.easeInOutCubic,
+              right:slot*index+(slot-diameter)/2,top:(iconBand-diameter)/2-7,
               width:diameter,height:diameter,
-              child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
+              child:DecoratedBox(decoration:BoxDecoration(
+                shape:BoxShape.circle,
+                gradient:const LinearGradient(begin:Alignment.topLeft,end:Alignment.bottomRight,
+                  colors:[Color(0xFFF4DDA0),Color(0xFFD7B978),Color(0xFFAD8645)],
+                  stops:[0,.48,1]),
+                border:Border.all(color:const Color(0xFFF5DC9D),width:1.25),
+                boxShadow:[
+                  BoxShadow(color:const Color(0xFF725731).withOpacity(.65),blurRadius:0,offset:const Offset(0,2)),
+                  BoxShadow(color:Colors.black.withOpacity(.28),blurRadius:5,offset:const Offset(0,3)),
+                ]),
+                child:Padding(padding:const EdgeInsets.all(2),
+                  child:DecoratedBox(decoration:BoxDecoration(shape:BoxShape.circle,
+                    border:Border.all(color:const Color(0xFF90703E).withOpacity(.55))))))),
             Column(children:[
               SizedBox(height:iconBand+(compactLabels?0:labelHeight),
                 child:Row(textDirection:TextDirection.rtl,children:List.generate(icons.length,(i){
                   final selected=i==index;
                   return Expanded(child:Semantics(button:true,selected:selected,label:labels[i],
                     excludeSemantics:true,onTap:()=>onSelect(i),
-                    child:Tooltip(message:labels[i],child:GestureDetector(
-                      behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-                      child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-                        SizedBox(height:iconBand,child:Center(child:Icon(icons[i],size:DirectoryUi.navIcon,
-                          color:selected?ink:subtleText(context)))),
-                        if(!compactLabels)SizedBox(height:labelHeight,child:Center(child:label(i))),
-                      ]),
+                    child:Tooltip(message:labels[i],child:Material(
+                      color:Colors.transparent,
+                      child:InkWell(borderRadius:BorderRadius.circular(16),onTap:()=>onSelect(i),
+                        child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
+                          SizedBox(height:iconBand,child:Center(child:AnimatedSlide(
+                            duration:motion,curve:Curves.easeOutCubic,offset:selected?const Offset(0,-.29):Offset.zero,
+                            child:Icon(selected?activeIcons[i]:icons[i],size:iconSize,
+                              color:selected?ink:(dark?const Color(0xFFCFD2CC):const Color(0xFF565C57)),
+                              shadows:[Shadow(color:selected?Colors.white.withOpacity(.24):Colors.black.withOpacity(dark ? .65 : .12),
+                                offset:const Offset(0,1.3),blurRadius:1.5)]),
+                          ))),
+                          if(!compactLabels)SizedBox(height:labelHeight,child:Center(child:label(i))),
+                        ]),
+                      ),
                     )),
                   ));
                 }))),
