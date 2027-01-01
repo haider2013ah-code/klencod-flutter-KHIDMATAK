@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.22';
-const appReleaseBuild = 822;
+const appVersion = '8.23';
+const appReleaseBuild = 823;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -3545,10 +3545,20 @@ class CategoryPage extends StatefulWidget {
 }
 class _CategoryPageState extends State<CategoryPage>{
   late String area;
+  final _searchController=TextEditingController();
   String query='';
   int _visible=20;
   List<Technician> get technicians=>widget.directory.value?.technicians??const [];
   List<Technician> get all=>technicians.where((t)=>t.categoryId==widget.category.id).toList();
+  void _clearSearch(){
+    _searchController.clear();
+    setState((){query='';_visible=20;});
+  }
+  void _changeArea(String? value){
+    setState((){area=validRegionFilter(value);_visible=20;});
+    widget.onFilters(area);
+  }
+  @override void dispose(){_searchController.dispose();super.dispose();}
   @override void initState(){
     super.initState();area=validRegionFilter(widget.initialArea);
     WidgetsBinding.instance.addPostFrameCallback((_){
@@ -3565,43 +3575,76 @@ class _CategoryPageState extends State<CategoryPage>{
     final category=snapshot.categories.firstWhere((c)=>c.id==widget.category.id);
     final terms=directorySearchTerms(query);
     final keywords=categorySearchKeywords(category);
-    final results=all.where((t)=>isNorthBasraRegion(t.province,t.area)&&
+    final directoryEntries=all;
+    final results=directoryEntries.where((t)=>isNorthBasraRegion(t.province,t.area)&&
       (area==allAreas||northBasraArea(t.area)==area)&&
       matchesDirectoryTerms('فني ${t.name} ${t.description} ${t.area} $keywords',terms)).toList();
-    return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView(padding:const EdgeInsets.all(16),children:[
-      CachedDirectoryNotice(snapshot:snapshot),
-      Container(padding:const EdgeInsets.all(13),decoration:panelDecoration(context),child:Row(children:[
-        ServiceMark(code:category.icon,size:52),const SizedBox(width:12),
-        Expanded(child:Text(category.description.isEmpty?category.name:category.description,
-          style:Theme.of(context).textTheme.bodyMedium?.copyWith(fontWeight:FontWeight.w600))),
-      ])),
-      const SizedBox(height:16),
-      DropdownButtonFormField<String>(
-        key:ValueKey(area),value:area,isExpanded:true,
-        style:Theme.of(context).textTheme.bodyMedium,
-        items:regionOptions.map((s)=>DropdownMenuItem(value:s,
-          child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
-        decoration:const InputDecoration(labelText:'المنطقة • شمال البصرة',isDense:true),
-        onChanged:(s){setState((){area=validRegionFilter(s);_visible=20;});widget.onFilters(area);},
-      ),
-      const SizedBox(height:8),
-      TextField(onChanged:(s)=>setState((){query=s;_visible=20;}),decoration:const InputDecoration(prefixIcon:Icon(Icons.search),hintText:'ابحث عن فني')),
-      const SizedBox(height:20),SectionLabel('الفنيون المتوفرون',trailing:Container(
-        padding:const EdgeInsets.symmetric(horizontal:11,vertical:5),
-        decoration:BoxDecoration(color:gold.withOpacity(.18),borderRadius:BorderRadius.circular(10)),
-        child:Text('${results.length} فني',style:TextStyle(color:Theme.of(context).colorScheme.primary,fontWeight:FontWeight.w700,fontSize:12)))),
-
-      const SizedBox(height:10),
-      if(results.isEmpty)EmptyState(text:all.isEmpty?'لا يوجد فنيون منشورون في هذا القسم حالياً.':'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
-      ...results.take(_visible).map((t)=>TechnicianCard(tech:t,category:category.name,saved:widget.favorites.contains(t.id),
-        onFavorite:(){widget.onFavorite(t.id);setState((){});},
-        onDetail:() async {
-          await Navigator.push(context, MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:widget.directory,category:category.name,
-              isFavorite:()=>widget.favorites.contains(t.id),onFavorite:()=>widget.onFavorite(t.id))));
-          if(mounted)setState((){});
-        })),
-      if(results.length>_visible)OutlinedButton(onPressed:()=>setState(()=>_visible+=20),child:const Text('عرض المزيد')),
-    ]));
+    final count=results.length<_visible?results.length:_visible;
+    return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView.builder(
+      padding:const EdgeInsets.fromLTRB(16,3,16,16),
+      keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
+      itemCount:1+count+(results.length>count?1:0),
+      itemBuilder:(context,index){
+        if(index==0)return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          CachedDirectoryNotice(snapshot:snapshot),
+          if(category.description.trim().isNotEmpty)...[
+            Container(padding:const EdgeInsets.all(10),decoration:panelDecoration(context,radius:15),child:Row(children:[
+              ServiceMark(code:category.icon,size:40),const SizedBox(width:10),
+              Expanded(child:Text(category.description.trim(),
+                style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context),fontWeight:FontWeight.w600))),
+            ])),
+            const SizedBox(height:9),
+          ],
+          DropdownButtonFormField<String>(
+            key:ValueKey(area),value:area,isExpanded:true,
+            style:Theme.of(context).textTheme.bodyMedium,
+            items:regionOptions.map((s)=>DropdownMenuItem(value:s,
+              child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
+            decoration:const InputDecoration(labelText:'المنطقة • شمال البصرة',isDense:true,
+              prefixIcon:Icon(Icons.location_on_outlined),
+              contentPadding:EdgeInsets.symmetric(horizontal:12,vertical:10)),
+            onChanged:_changeArea,
+          ),
+          const SizedBox(height:8),
+          TextField(controller:_searchController,
+            textInputAction:TextInputAction.search,
+            onChanged:(s)=>setState((){query=s;_visible=20;}),
+            decoration:InputDecoration(prefixIcon:const Icon(Icons.search_rounded),
+              hintText:'ابحث عن فني',
+              contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:10),
+              suffixIcon:query.isEmpty?null:IconButton(tooltip:'مسح البحث',
+                onPressed:_clearSearch,icon:const Icon(Icons.close_rounded)))),
+          const SizedBox(height:14),
+          SectionLabel('الفنيون',trailing:Container(
+            padding:const EdgeInsets.symmetric(horizontal:10,vertical:4),
+            decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(9)),
+            child:Text('${results.length} فني',style:TextStyle(color:accentColor(context),
+              fontWeight:FontWeight.w700,fontSize:12)))),
+          const SizedBox(height:9),
+          if(results.isEmpty)...[
+            EmptyState(text:directoryEntries.isEmpty?'لا يوجد فنيون منشورون في هذا القسم حالياً.':
+              'لا يوجد فنيون مطابقون للمنطقة أو البحث.'),
+            if(directoryEntries.isNotEmpty&&query.isNotEmpty)
+              OutlinedButton.icon(onPressed:_clearSearch,icon:const Icon(Icons.close_rounded),
+                label:const Text('مسح البحث')),
+            if(directoryEntries.isNotEmpty&&area!=allAreas)
+              TextButton.icon(onPressed:()=>_changeArea(allAreas),icon:const Icon(Icons.location_on_outlined),
+                label:const Text('عرض جميع المناطق')),
+          ],
+        ]);
+        if(index>count)return OutlinedButton(onPressed:()=>setState(()=>_visible+=20),child:const Text('عرض المزيد'));
+        final t=results[index-1];
+        return TechnicianCard(key:ValueKey(t.id),tech:t,category:category.name,
+          saved:widget.favorites.contains(t.id),
+          onFavorite:(){widget.onFavorite(t.id);setState((){});},
+          onDetail:() async {
+            FocusManager.instance.primaryFocus?.unfocus();
+            await Navigator.push(context, MaterialPageRoute(builder:(_)=>TechnicianDetail(tech:t,directory:widget.directory,
+              category:category.name,isFavorite:()=>widget.favorites.contains(t.id),onFavorite:()=>widget.onFavorite(t.id))));
+            if(mounted)setState((){});
+          });
+      },
+    ));
   });
 }
 
@@ -3648,6 +3691,43 @@ class FeaturedTechnicianBadge extends StatelessWidget {
     ]),
   );
 }
+class TechnicianContactActions extends StatelessWidget {
+  final Technician tech;
+  final bool detail;
+  const TechnicianContactActions({super.key,required this.tech,this.detail=false});
+  @override Widget build(BuildContext context){
+    final phone=tech.phone?.trim()??'';
+    final whatsapp=tech.whatsapp?.trim()??'';
+    final hasPhone=phone.isNotEmpty;
+    final hasWhatsapp=whatsapp.isNotEmpty;
+    if(!hasPhone&&!hasWhatsapp)return Padding(
+      padding:const EdgeInsets.symmetric(vertical:6),
+      child:Text('لا توجد وسيلة تواصل مضافة',textAlign:TextAlign.center,
+        style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))));
+    final buttons=<Widget>[
+      if(hasPhone)FilledButton.icon(
+        style:FilledButton.styleFrom(minimumSize:const Size(0,44),
+          padding:const EdgeInsets.symmetric(horizontal:9,vertical:9)),
+        onPressed:()=>contact(context,phone,false,technician:tech),
+        icon:const Icon(Icons.call_rounded,size:19),
+        label:Text(detail?'اتصال الآن':'اتصال',textAlign:TextAlign.center)),
+      if(hasWhatsapp)FilledButton.icon(
+        style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),
+          foregroundColor:Colors.white,minimumSize:const Size(0,44),
+          padding:const EdgeInsets.symmetric(horizontal:9,vertical:9)),
+        onPressed:()=>contact(context,whatsapp,true,technician:tech),
+        icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب',textAlign:TextAlign.center)),
+    ];
+    return LayoutBuilder(builder:(context,box){
+      if(buttons.length==1)return SizedBox(width:double.infinity,child:buttons.first);
+      if(box.maxWidth<240||MediaQuery.textScalerOf(context).scale(14)>19){
+        return Column(crossAxisAlignment:CrossAxisAlignment.stretch,
+          children:[buttons.first,const SizedBox(height:6),buttons.last]);
+      }
+      return Row(children:[Expanded(child:buttons.first),const SizedBox(width:8),Expanded(child:buttons.last)]);
+    });
+  }
+}
 class TechnicianCard extends StatelessWidget {
   final Technician tech;
   final String category;
@@ -3656,58 +3736,63 @@ class TechnicianCard extends StatelessWidget {
   const TechnicianCard({super.key,required this.tech,required this.category,required this.saved,required this.onFavorite,required this.onDetail});
   @override Widget build(BuildContext context){
     final theme=Theme.of(context);
-    final hasPhone=tech.phone?.isNotEmpty==true;
-    final hasWhatsapp=tech.whatsapp?.isNotEmpty==true;
+    final description=tech.description.trim();
+    final location=[tech.province,tech.area].where((s)=>s.trim().isNotEmpty).join(' • ');
     return Container(
-      margin:const EdgeInsets.only(bottom:12),
-      padding:const EdgeInsets.all(14),decoration:panelDecoration(context,radius:19).copyWith(
+      margin:const EdgeInsets.only(bottom:10),padding:const EdgeInsets.all(11),
+      decoration:panelDecoration(context,radius:17).copyWith(
         border:Border.all(color:tech.featured?accentColor(context).withOpacity(.65):borderColor(context),
           width:tech.featured?1.3:1)),
-      child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-        Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
-          PressableAvatar(tech:tech,onTap:onDetail),const SizedBox(width:12),
-          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text(tech.name,style:theme.textTheme.titleMedium,maxLines:2,overflow:TextOverflow.ellipsis),
-            if(tech.featured)...[const SizedBox(height:4),const FeaturedTechnicianBadge()],
-            const SizedBox(height:2),
-            Text(category,style:TextStyle(color:theme.colorScheme.primary,fontSize:12,fontWeight:FontWeight.w600)),
-            const SizedBox(height:6),
-            Row(children:[Icon(Icons.location_on_outlined,color:subtleText(context),size:15),
-              const SizedBox(width:4),Expanded(child:Text('${tech.province} • ${tech.area}',style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context)),maxLines:1,overflow:TextOverflow.ellipsis))]),
-          ])),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          Expanded(child:Material(color:Colors.transparent,borderRadius:BorderRadius.circular(12),
+            clipBehavior:Clip.antiAlias,child:InkWell(onTap:(){
+              FocusManager.instance.primaryFocus?.unfocus();onDetail();
+            },child:Padding(padding:const EdgeInsets.symmetric(vertical:2),child:Row(
+                crossAxisAlignment:CrossAxisAlignment.center,children:[
+                  Avatar(tech:tech,size:54),const SizedBox(width:9),
+                  Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+                    Text(tech.name,style:theme.textTheme.titleMedium?.copyWith(
+                      fontWeight:FontWeight.w700,fontSize:16),maxLines:2,overflow:TextOverflow.ellipsis),
+                    const SizedBox(height:2),
+                    Text(category,style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w600),
+                      maxLines:2,overflow:TextOverflow.ellipsis),
+                    if(location.isNotEmpty)...[
+                      const SizedBox(height:3),
+                      Row(children:[
+                        Icon(Icons.location_on_outlined,color:subtleText(context),size:15),
+                        const SizedBox(width:3),Expanded(child:Text(location,
+                          style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context)),
+                          maxLines:2,overflow:TextOverflow.ellipsis)),
+                      ]),
+                    ],
+                    if(tech.featured)...[const SizedBox(height:4),const FeaturedTechnicianBadge()],
+                    const SizedBox(height:4),
+                    Row(children:[
+                      Flexible(child:Text('عرض التفاصيل',style:theme.textTheme.bodySmall?.copyWith(
+                        color:accentColor(context),fontWeight:FontWeight.w700))),
+                      Icon(Icons.chevron_left_rounded,size:17,color:accentColor(context)),
+                    ]),
+                  ])),
+                ],
+              ))))),
+          const SizedBox(width:4),
           Material(color:theme.scaffoldBackgroundColor,shape:const CircleBorder(),
             child:IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,
               icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,
                 size:22,color:saved?const Color(0xFFBF605A):subtleText(context)))),
         ]),
-        if(tech.description.isNotEmpty)...[
-          const SizedBox(height:12),
-          Text(tech.description,maxLines:2,overflow:TextOverflow.ellipsis,style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        if(description.isNotEmpty)...[
+          const SizedBox(height:7),
+          Text(description,maxLines:2,overflow:TextOverflow.ellipsis,
+            style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
         ],
         if(tech.demo)Padding(padding:const EdgeInsets.only(top:4),child:Text('بيانات تجريبية',style:theme.textTheme.labelSmall)),
-        const SizedBox(height:12),Divider(height:1,color:borderColor(context)),const SizedBox(height:11),
-        Row(children:[
-          Expanded(child:OutlinedButton(onPressed:onDetail,child:const Text('عرض التفاصيل',maxLines:1,overflow:TextOverflow.ellipsis))),
-          const SizedBox(width:7),
-          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,tech.phone!,false,technician:tech):null,
-            icon:const Icon(Icons.call_rounded,size:17),label:const Text('اتصال',maxLines:1))),
-          if(hasWhatsapp)...[
-            const SizedBox(width:7),
-            SizedBox(width:46,height:46,child:Tooltip(message:'واتساب',child:FilledButton(
-              style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white,padding:EdgeInsets.zero),
-              onPressed:()=>contact(context,tech.whatsapp!,true,technician:tech),child:const Icon(Icons.chat_outlined,size:21)))),
-          ],
-        ]),
+        const SizedBox(height:8),Divider(height:1,color:borderColor(context)),const SizedBox(height:8),
+        TechnicianContactActions(tech:tech),
       ]),
     );
   }
-}
-class PressableAvatar extends StatelessWidget{
-  final Technician tech;
-  final VoidCallback onTap;
-  const PressableAvatar({super.key,required this.tech,required this.onTap});
-  @override Widget build(BuildContext context)=>Semantics(button:true,label:'عرض تفاصيل الفني',
-    child:GestureDetector(onTap:onTap,child:Avatar(tech:tech)));
 }
 Future<void> contact(BuildContext context,String raw,bool whatsapp,{Technician? technician}) async {
   final digits=raw.replaceAll(RegExp(r'[^0-9+]'),'');
@@ -3942,9 +4027,6 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
       body:const Center(child:EmptyState(text:'هذا الفني غير متاح حالياً.')));
     String category=widget.category;
     for(final c in snapshot!.categories){if(c.id==t.categoryId){category=c.name;break;}}
-    final wa=t.whatsapp;
-    final hasPhone=t.phone?.isNotEmpty==true;
-    final hasWa=wa?.isNotEmpty==true;
     return Scaffold(
       appBar:AppBar(title:const Text('تفاصيل الفني'),actions:[
         IconButton(tooltip:'المفضلة',onPressed:(){widget.onFavorite();setState((){});},
@@ -3973,13 +4055,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
       bottomNavigationBar:SafeArea(top:false,child:Container(
         padding:const EdgeInsets.fromLTRB(16,10,16,12),decoration:BoxDecoration(
           color:Theme.of(context).cardColor,border:Border(top:BorderSide(color:borderColor(context)))),
-        child:Row(children:[
-          Expanded(child:FilledButton.icon(onPressed:hasPhone?()=>contact(context,t.phone!,false,technician:t):null,
-            icon:const Icon(Icons.call_rounded,size:19),label:const Text('اتصال الآن'))),
-          const SizedBox(width:9),
-          Expanded(child:FilledButton.icon(style:FilledButton.styleFrom(backgroundColor:const Color(0xFF197746),foregroundColor:Colors.white),
-            onPressed:hasWa?()=>contact(context,wa!,true,technician:t):null,icon:const Icon(Icons.chat_outlined,size:19),label:const Text('واتساب'))),
-        ]),
+        child:TechnicianContactActions(tech:t,detail:true),
       )),
     );
   });
