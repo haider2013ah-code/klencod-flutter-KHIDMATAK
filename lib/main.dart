@@ -112,8 +112,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.15';
-const appReleaseBuild = 815;
+const appVersion = '8.16';
+const appReleaseBuild = 816;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -202,6 +202,9 @@ class ServiceCategory {
 
 const adPlacements = <String>['slider','top','bottom'];
 const adLimitPerPlacement = 12;
+const adWideRatio = 3.0;
+const adSideRatio = 2.0;
+const adFooterHeight = 28.0;
 
 class BannerAd {
   final String id,title,subtitle,placement;
@@ -1200,38 +1203,24 @@ class AdBento extends StatelessWidget {
     if(slides.isEmpty&&!hasSides)return const SizedBox.shrink();
     return LayoutBuilder(builder:(context,constraints){
       final w=constraints.maxWidth;
-      if(slides.isEmpty){
-        return SizedBox(height:(w*.46).clamp(118.0,210.0).toDouble(),child:Row(children:[
-          if(hasTop)Expanded(child:carousel(tops,'top')),
-          if(hasTop&&hasBottom)const SizedBox(width:9),
-          if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
-        ]));
-      }
-      if(!hasSides){
-        return SizedBox(height:(w/2.25).clamp(130.0,260.0).toDouble(),
-          child:carousel(slides,'slider'));
-      }
-      final height=(w*.91).clamp(250.0,360.0).toDouble();
-      if(w<270||MediaQuery.textScalerOf(context).scale(14)>21){
-        return Column(children:[
-          SizedBox(height:170,child:carousel(slides,'slider')),
-          const SizedBox(height:9),SizedBox(height:125,child:Row(children:[
+      final wideHeight=(w/adWideRatio).clamp(100.0,180.0).toDouble();
+      final bothSides=hasTop&&hasBottom;
+      final sideWidth=bothSides?(w-9)/2:w;
+      final sideHeight=bothSides
+        ?(sideWidth/adSideRatio).clamp(72.0,140.0).toDouble():wideHeight;
+      // Design 02: a landscape banner above a row of two independently
+      // rotating landscape cards. An empty placement takes no space.
+      return Column(mainAxisSize:MainAxisSize.min,children:[
+        if(slides.isNotEmpty)
+          SizedBox(width:w,height:wideHeight+adFooterHeight,child:carousel(slides,'slider')),
+        if(slides.isNotEmpty&&hasSides)const SizedBox(height:8),
+        if(hasSides)SizedBox(height:sideHeight+adFooterHeight,child:Row(
+          textDirection:TextDirection.rtl,children:[
             if(hasTop)Expanded(child:carousel(tops,'top')),
-            if(hasTop&&hasBottom)const SizedBox(width:9),
+            if(bothSides)const SizedBox(width:9),
             if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
           ])),
-        ]);
-      }
-      // Arabic (RTL): the stacked ads are on the right; the carousel is on the left.
-      return SizedBox(height:height,child:Row(textDirection:TextDirection.rtl,children:[
-        Expanded(child:Column(children:[
-          if(hasTop)Expanded(child:carousel(tops,'top')),
-          if(hasTop&&hasBottom)const SizedBox(height:9),
-          if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
-        ])),
-        const SizedBox(width:9),
-        Expanded(child:carousel(slides,'slider')),
-      ]));
+      ]);
     });
   }
 }
@@ -1283,66 +1272,73 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
   }
   void togglePause(){setState(()=>userPaused=!userPaused);restart();}
   @override void dispose(){timer?.cancel();controller.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
-  Widget compactControls(BuildContext context){
+  // All disclosure, navigation indicators, and pause controls live in
+  // a separate footer below the artwork, never on top of the ad image.
+  Widget footer(BuildContext context,bool many){
+    final ad=widget.ads[current%widget.ads.length];
     final counter=Text('${current+1}/${widget.ads.length}',textDirection:TextDirection.ltr,
-      style:TextStyle(color:controlInk(context),fontSize:10,fontWeight:FontWeight.w700));
-    final content=Row(mainAxisSize:MainAxisSize.min,children:[
-      if(!reducedMotion)...[
-        Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:controlInk(context),size:15),
-        const SizedBox(width:3),
-      ],
-      counter,
+      style:TextStyle(color:subtleText(context),fontSize:10.5,fontWeight:FontWeight.w700));
+    final dots=Row(mainAxisSize:MainAxisSize.min,children:[
+      for(var i=0;i<widget.ads.length;i++)
+        Padding(padding:const EdgeInsets.symmetric(horizontal:1.75),
+          child:AnimatedContainer(duration:reducedMotion?Duration.zero:const Duration(milliseconds:180),
+            width:i==current?12:5,height:5,
+            decoration:BoxDecoration(
+              color:i==current?accentColor(context):subtleText(context).withOpacity(.45),
+              borderRadius:BorderRadius.circular(8)))),
     ]);
-    return Positioned(bottom:6,left:7,child:Material(color:controlSurface(context),borderRadius:BorderRadius.circular(20),
-      child:reducedMotion?Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:5),child:content)
-        :Tooltip(message:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
-          child:InkWell(onTap:togglePause,borderRadius:BorderRadius.circular(20),
-            child:Padding(padding:const EdgeInsets.symmetric(horizontal:7,vertical:7),child:content)))));
+    return SizedBox(height:adFooterHeight,child:Padding(
+      padding:const EdgeInsets.only(top:3,left:3,right:3),
+      child:Row(children:[
+        Expanded(child:Align(alignment:AlignmentDirectional.centerStart,
+          child:FittedBox(fit:BoxFit.scaleDown,alignment:AlignmentDirectional.centerStart,child:Row(
+            mainAxisSize:MainAxisSize.min,children:[
+              Text('إعلان',style:TextStyle(color:subtleText(context),fontSize:10,fontWeight:FontWeight.w600)),
+              if(ad.target!=null)...[
+                const SizedBox(width:4),
+                Icon(Icons.open_in_new_rounded,size:12,color:subtleText(context)),
+              ],
+            ])))),
+        if(many)Expanded(flex:widget.main?3:2,child:Semantics(
+          label:'الإعلان ${current+1} من ${widget.ads.length}',
+          child:Center(child:FittedBox(fit:BoxFit.scaleDown,child:widget.main?dots:counter)))),
+        if(many&&!reducedMotion)IconButton(
+          tooltip:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
+          visualDensity:VisualDensity.compact,
+          padding:EdgeInsets.zero,
+          constraints:const BoxConstraints.tightFor(width:30,height:25),
+          icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,
+            color:accentColor(context),size:18),
+          onPressed:togglePause,
+        )else if(many)const SizedBox(width:26),
+      ]),
+    ));
   }
   @override Widget build(BuildContext context){
     if(widget.ads.isEmpty)return const SizedBox.shrink();
     final many=widget.ads.length>1;
-    if(!many)return AdTile(ad:widget.ads.first,golden:widget.golden,isSlider:widget.main);
-    return ClipRRect(borderRadius:BorderRadius.circular(19),child:Listener(
-      onPointerDown:(_){touching=true;restart();},
-      onPointerUp:(_){touching=false;restart();},
-      onPointerCancel:(_){touching=false;restart();},
-      child:Stack(fit:StackFit.expand,children:[
-        PageView.builder(
-          controller:controller,
-          physics:const PageScrollPhysics(),
-          onPageChanged:(i)=>setState(()=>current=i%widget.ads.length),
-          itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],
-            golden:widget.golden,isSlider:widget.main,hasIndicators:true),
-        ),
-        if(widget.main&&!reducedMotion)
-          Positioned(top:8,left:8,child:Material(color:controlSurface(context),shape:const CircleBorder(),
-            child:IconButton(
-              tooltip:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
-              visualDensity:VisualDensity.compact,padding:const EdgeInsets.all(7),
-              constraints:const BoxConstraints(minHeight:34,minWidth:34),
-              icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:controlInk(context),size:20),
-              onPressed:togglePause,
-            ))),
-        if(widget.main)
-          Positioned(bottom:9,left:8,right:8,child:Center(child:Container(
-            padding:const EdgeInsets.symmetric(horizontal:7,vertical:6),
-            decoration:BoxDecoration(color:controlSurface(context),borderRadius:BorderRadius.circular(24)),
-            child:Wrap(alignment:WrapAlignment.center,spacing:4,runSpacing:4,children:[
-              for(var i=0;i<widget.ads.length;i++)
-                AnimatedContainer(duration:reducedMotion?Duration.zero:const Duration(milliseconds:180),width:i==current?13:5,height:5,
-                  decoration:BoxDecoration(color:i==current?accentColor(context):controlInk(context).withOpacity(.38),borderRadius:BorderRadius.circular(8))),
-            ]),
-          ))),
-        if(!widget.main)compactControls(context),
-      ]),
-    ));
+    return Column(children:[
+      Expanded(child:ClipRRect(borderRadius:BorderRadius.circular(17),child:many
+        ?Listener(
+          onPointerDown:(_){touching=true;restart();},
+          onPointerUp:(_){touching=false;restart();},
+          onPointerCancel:(_){touching=false;restart();},
+          child:PageView.builder(
+            controller:controller,physics:const PageScrollPhysics(),
+            onPageChanged:(i)=>setState(()=>current=i%widget.ads.length),
+            itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],
+              golden:widget.golden,isSlider:widget.main),
+          ),
+        )
+        :AdTile(ad:widget.ads.first,golden:widget.golden,isSlider:widget.main))),
+      footer(context,many),
+    ]);
   }
 }
 class AdTile extends StatelessWidget {
   final BannerAd ad;
-  final bool golden,isSlider,hasIndicators;
-  const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false,this.hasIndicators=false});
+  final bool golden,isSlider;
+  const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false});
   Future<void> open(BuildContext context) async{
     final target=ad.target;if(target==null)return;
     try{
@@ -1359,22 +1355,22 @@ class AdTile extends StatelessWidget {
         const Color(0xFFE4DED0);
     return LayoutBuilder(builder:(context,c){
       final small=!isSlider;
+      final titleSize=small?15.0:19.0;
+      final subSize=small?10.5:12.0;
+      final textScale=MediaQuery.textScalerOf(context);
+      // The compact banner uses the available height for the title first.
+      final room=c.maxHeight-20;
+      final showSubtitle=ad.subtitle.isNotEmpty&&room>=
+        textScale.scale(titleSize)*2.5+5+textScale.scale(subSize)*(small?1.3:2.6);
       return Align(alignment:isSlider?AlignmentDirectional.bottomStart:AlignmentDirectional.topStart,
-        child:Padding(
-          padding:EdgeInsetsDirectional.fromSTEB(11,isSlider?36:10,
-            small&&hasIndicators&&ad.target!=null?34:11,hasIndicators?34:12),
+        child:Padding(padding:const EdgeInsets.all(10),
           child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
-            if(isSlider)
-              Container(padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
-                decoration:BoxDecoration(color:light?mutedGold.withOpacity(.12):Colors.black38,borderRadius:BorderRadius.circular(7)),
-                child:Text('إعلان',style:TextStyle(color:light?mutedGold:Colors.white,fontSize:10,fontWeight:FontWeight.w600))),
-            if(isSlider)const SizedBox(height:6),
-            Text(ad.title,maxLines:2,overflow:TextOverflow.ellipsis,
-              style:TextStyle(color:color,fontSize:small?15:19,fontWeight:FontWeight.w900,height:1.25)),
-            if(ad.subtitle.isNotEmpty&&c.maxHeight>=114&&MediaQuery.textScalerOf(context).scale(14)<20)...[
+            Flexible(flex:small?3:2,child:Text(ad.title,maxLines:2,overflow:TextOverflow.ellipsis,
+              style:TextStyle(color:color,fontSize:titleSize,fontWeight:FontWeight.w900,height:1.25))),
+            if(showSubtitle)...[
               const SizedBox(height:5),
-              Text(ad.subtitle,maxLines:small?2:3,overflow:TextOverflow.ellipsis,
-                style:TextStyle(color:subColor,fontSize:small?10.5:12,fontWeight:FontWeight.w500,height:1.3)),
+              Flexible(child:Text(ad.subtitle,maxLines:small?1:2,overflow:TextOverflow.ellipsis,
+                style:TextStyle(color:subColor,fontSize:subSize,fontWeight:FontWeight.w500,height:1.3))),
             ],
           ]),
         ),
@@ -1395,21 +1391,22 @@ class AdTile extends StatelessWidget {
           const [Color(0xFFFFFFFF),Color(0xFFF1ECE1)]);
     final background=Container(
       decoration:BoxDecoration(
-        borderRadius:BorderRadius.circular(19),
+        borderRadius:BorderRadius.circular(17),
         border:Border.all(color:golden?accentColor(context).withOpacity(.26):borderColor(context)),
-        gradient:LinearGradient(begin:Alignment.topRight,end:Alignment.bottomLeft,colors:tones)),
-      child:Align(alignment:isSlider?Alignment.topCenter:Alignment.bottomLeft,
+        color:pictureOnly?fillColor:null,
+        gradient:pictureOnly?null:LinearGradient(begin:Alignment.topRight,end:Alignment.bottomLeft,colors:tones)),
+      child:pictureOnly?null:Align(alignment:isSlider?Alignment.topCenter:Alignment.bottomLeft,
         child:Padding(padding:const EdgeInsets.all(8),
           child:Icon(Icons.campaign_outlined,size:isSlider?76:52,
             color:golden?mutedGold.withOpacity(.32):accentColor(context).withOpacity(dark ? .22 : .27)))),
     );
     return Semantics(label:'إعلان: ${ad.title}',button:target!=null,
-      child:Material(color:fillColor,borderRadius:BorderRadius.circular(19),clipBehavior:Clip.antiAlias,
+      child:Material(color:fillColor,borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
         child:InkWell(onTap:target==null?null:()=>open(context),child:Stack(fit:StackFit.expand,children:[
           background,
           if(image!=null)
             LayoutBuilder(builder:(context,box)=>CachedNetworkImage(
-              imageUrl:image.toString(),fit:BoxFit.cover,alignment:Alignment.center,
+              imageUrl:image.toString(),fit:pictureOnly?BoxFit.contain:BoxFit.cover,alignment:Alignment.center,
               memCacheWidth:mediaDecodeWidth(context,box.maxWidth,min:192,max:1000),
               placeholder:(_,__)=>background,
               fadeInDuration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:150),
@@ -1420,19 +1417,7 @@ class AdTile extends StatelessWidget {
               end:isSlider?Alignment.topCenter:Alignment.bottomCenter,
               colors:const [Color(0xE5101514),Color(0x70101514),Color(0x00101514)],stops:const [0,.55,1]))),
             label(context,withPhoto:image!=null),
-          ]else
-            PositionedDirectional(top:8,start:8,child:Container(
-              padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
-              decoration:BoxDecoration(color:Colors.black45,borderRadius:BorderRadius.circular(7)),
-              child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10)))),
-          if(!isSlider&&!pictureOnly)
-            PositionedDirectional(bottom:7,start:hasIndicators?9:null,end:hasIndicators?null:9,child:Text('إعلان',style:TextStyle(
-              color:image==null&&(golden||!dark)?(golden?const Color(0xFF59461E):mutedGold):Colors.white70,fontSize:9,fontWeight:FontWeight.w600))),
-          if(target!=null)
-            PositionedDirectional(top:!isSlider&&hasIndicators?8:null,
-              bottom:!isSlider&&hasIndicators?null:hasIndicators?34:8,end:8,child:Container(width:25,height:25,
-              decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(8)),
-              child:const Icon(Icons.open_in_new_rounded,color:Colors.white,size:13))),
+          ],
         ])),
       ),
     );

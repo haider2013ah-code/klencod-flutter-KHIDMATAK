@@ -1,7 +1,7 @@
 name: khidmatak
 description: A directory of local home-service technicians.
 publish_to: 'none'
-version: 8.15.0+815
+version: 8.16.0+816
 environment:
   sdk: '>=3.3.0 <4.0.0'
 dependencies:
