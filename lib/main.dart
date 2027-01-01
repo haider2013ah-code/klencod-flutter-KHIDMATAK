@@ -29,8 +29,8 @@ const appFont='Tajawal';
 class DirectoryUi {
   static const double body=14,small=12,title=16,heading=20,
     serviceLabel=12.5,navLabel=11,icon=22,navIcon=24,
-    panelRadius=16,serviceRadius=15,serviceIcon=36,controlHeight=46,gap=9,
-    pageInset=16,contentWidth=720,navWidth=600;
+    panelRadius=16,serviceRadius=15,serviceIcon=30,controlHeight=46,gap=9,
+    homeGap=7,homeBottomInset=12,pageInset=16,contentWidth=720,navWidth=600;
   static int gridColumns(double width,double scaledLabel){
     if(width<230||(scaledLabel>16&&width<2*(scaledLabel*4.6+10)+gap))return 1;
     if(scaledLabel>16)return width>=600?3:2;
@@ -38,10 +38,18 @@ class DirectoryUi {
     if(width>=510)return 4;
     return 3;
   }
-  static double gridHeight(bool home,double scaledLabel){
-    final base=home?94.0:97.0;
-    final required=(home?serviceIcon+10:40.0+12)+(home?5:6)+2*scaledLabel*1.32+4;
-    return required>base?required:base;
+  static double searchGridHeight(double scaledLabel){
+    final required=40.0+12+6+2*scaledLabel*1.32+4;
+    return required>97.0?required:97.0;
+  }
+  static double homeGridHeight({required double availableHeight,
+    required int rows,required double scaledLabel}){
+    // Leave room for two fully scaled lines, the icon, padding and rounding.
+    // On short screens or large text, prefer scrolling to undersized cards.
+    final minimum=serviceIcon+6+4+2*scaledLabel*1.32+3;
+    final maximum=minimum>84.0?minimum:84.0;
+    final fit=(availableHeight-(rows-1)*homeGap)/rows;
+    return fit.clamp(minimum,maximum).toDouble();
   }
 }
 class DirectoryContent extends StatelessWidget {
@@ -159,8 +167,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.34';
-const appReleaseBuild = 834;
+const appVersion = '8.35';
+const appReleaseBuild = 835;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2486,9 +2494,41 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       initialArea:area,favorites:favorites,onFavorite:toggleFavorite,
       onFilters:(a){setState((){area=validRegionFilter(a);_homeVisible=20;});saveFilters();})));
   }
-  Widget locationPanel(){
+  Widget locationPanel({bool compact=false}){
     final dark=isNight(context);
     final primary=accentColor(context);
+    final textTheme=Theme.of(context).textTheme;
+    final captionStyle=textTheme.bodySmall?.copyWith(color:subtleText(context),
+      fontSize:compact?11.5:10.5,height:1.25,fontWeight:FontWeight.w500);
+    final regionStyle=textTheme.bodyMedium?.copyWith(
+      color:Theme.of(context).colorScheme.onSurface,fontSize:14.5,height:1.3,fontWeight:FontWeight.w700);
+    final region=regionLabel(area);
+    Widget stackedLabels()=>Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('منطقة الخدمة',style:captionStyle),
+      const SizedBox(height:1),
+      Text(region,maxLines:compact?2:1,overflow:TextOverflow.ellipsis,style:regionStyle),
+    ]);
+    // Keep the approved single-line selector when its actual Arabic labels
+    // fit. Long districts and accessibility text use a safe two-line layout.
+    Widget labels()=>compact?LayoutBuilder(builder:(context,box){
+      double widthOf(String text,TextStyle? style){
+        final painter=TextPainter(text:TextSpan(text:text,style:style),
+          textDirection:Directionality.of(context),
+          textScaler:MediaQuery.textScalerOf(context),maxLines:1)..layout();
+        final width=painter.width;
+        painter.dispose();
+        return width;
+      }
+      final required=widthOf('منطقة الخدمة',captionStyle)+widthOf(region,regionStyle)+19;
+      if(required>box.maxWidth)return stackedLabels();
+      return Row(children:[
+        Text('منطقة الخدمة',style:captionStyle),
+        const SizedBox(width:8),
+        Container(width:1,height:17,color:primary.withOpacity(.55)),
+        const SizedBox(width:8),
+        Expanded(child:Text(region,maxLines:1,overflow:TextOverflow.ellipsis,style:regionStyle)),
+      ]);
+    }):stackedLabels();
     return Material(
       color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(16),clipBehavior:Clip.antiAlias,
       child:InkWell(onTap:filterSheet,child:Container(
@@ -2499,17 +2539,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           borderRadius:BorderRadius.circular(16),border:Border.all(
               color:dark?const Color(0xFF3B3D34):borderColor(context))),
         constraints:const BoxConstraints(minHeight:48),
-        padding:const EdgeInsets.symmetric(vertical:6,horizontal:11),
+        padding:EdgeInsets.symmetric(vertical:compact?5:6,horizontal:11),
         child:Row(children:[
-          Container(width:34,height:34,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(10)),
+          if(compact)SizedBox(width:29,height:29,
+            child:Icon(Icons.location_on_outlined,color:primary,size:23))
+          else Container(width:34,height:34,
+            decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(10)),
             child:Icon(Icons.location_on_outlined,color:primary,size:21)),
           const SizedBox(width:9),
-          Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:10.5,height:1.25,fontWeight:FontWeight.w500)),
-            const SizedBox(height:1),
-            Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis,
-              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:14.5,height:1.3,fontWeight:FontWeight.w700)),
-          ])),
+          Expanded(child:labels()),
+          if(compact)const SizedBox(width:4),
           Icon(Icons.keyboard_arrow_down_rounded,color:primary,size:23),
         ]),
       )),
@@ -2537,12 +2576,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         side:BorderSide(color:all?accent:outline)),
       clipBehavior:Clip.antiAlias,
       child:Tooltip(message:title,child:InkWell(onTap:onTap,child:Padding(
-        padding:const EdgeInsets.symmetric(horizontal:5,vertical:5),
+        padding:const EdgeInsets.symmetric(horizontal:5,vertical:3),
         child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
           Container(width:DirectoryUi.serviceIcon,height:DirectoryUi.serviceIcon,
-            decoration:BoxDecoration(color:iconFill,borderRadius:BorderRadius.circular(10)),
-            child:Icon(icon,color:all?fg:accent,size:22)),
-          const SizedBox(height:5),
+            decoration:BoxDecoration(color:iconFill,borderRadius:BorderRadius.circular(9)),
+            child:Icon(icon,color:all?fg:accent,size:21)),
+          const SizedBox(height:4),
           Text(title,textAlign:TextAlign.center,maxLines:2,
             overflow:TextOverflow.ellipsis,
             style:TextStyle(color:fg,fontWeight:FontWeight.w700,fontSize:DirectoryUi.serviceLabel,height:1.28)),
@@ -2550,24 +2589,39 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ))),
     );
   }
-  Widget categoriesGrid(List<ServiceCategory> list,{bool showAll=false})=>LayoutBuilder(builder:(context,box){
+  Widget homeServicesSliver(List<ServiceCategory> list)=>SliverLayoutBuilder(builder:(context,box){
+    final scaledLabel=MediaQuery.textScalerOf(context).scale(DirectoryUi.serviceLabel);
+    final cross=DirectoryUi.gridColumns(box.crossAxisExtent,scaledLabel);
+    final count=list.length+1;
+    final rows=(count+cross-1)~/cross;
+    final available=box.viewportMainAxisExtent-box.precedingScrollExtent-DirectoryUi.homeBottomInset;
+    final extent=DirectoryUi.homeGridHeight(availableHeight:available,rows:rows,scaledLabel:scaledLabel);
+    return SliverGrid(
+      gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,
+        crossAxisSpacing:DirectoryUi.homeGap,mainAxisSpacing:DirectoryUi.homeGap,
+        mainAxisExtent:extent),
+      delegate:SliverChildBuilderDelegate((context,i){
+        if(i==list.length)return _basicServiceTile(
+          title:'جميع الخدمات',icon:Icons.grid_view_rounded,all:true,
+          onTap:(){serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);});
+        final c=list[i];
+        return _basicServiceTile(title:c.name,
+          icon:iconMap[c.icon]??Icons.home_repair_service_outlined,
+          onTap:()=>openCategory(c));
+      },childCount:count),
+    );
+  });
+  // Search results retain their existing, more roomy category cards.
+  Widget categoriesGrid(List<ServiceCategory> list)=>LayoutBuilder(builder:(context,box){
     final scaledLabel=MediaQuery.textScalerOf(context).scale(DirectoryUi.serviceLabel);
     final cross=DirectoryUi.gridColumns(box.maxWidth,scaledLabel);
     return GridView.builder(
-      padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length+(showAll?1:0),
+      padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length,
       gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,
         crossAxisSpacing:DirectoryUi.gap,mainAxisSpacing:DirectoryUi.gap,
-        mainAxisExtent:DirectoryUi.gridHeight(showAll,scaledLabel)),
+        mainAxisExtent:DirectoryUi.searchGridHeight(scaledLabel)),
       itemBuilder:(context,i){
-        if(showAll&&i==list.length){
-          return _basicServiceTile(
-            title:'جميع الخدمات',icon:Icons.grid_view_rounded,all:true,
-            onTap:(){serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);});
-        }
         final c=list[i];
-        if(showAll)return _basicServiceTile(
-          title:c.name,icon:iconMap[c.icon]??Icons.home_repair_service_outlined,
-          onTap:()=>openCategory(c));
         return Material(
           color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(15),clipBehavior:Clip.antiAlias,
           child:InkWell(onTap:()=>openCategory(c),child:Container(
@@ -2590,38 +2644,59 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final matchingCategories=terms.isEmpty||index==null?<ServiceCategory>[]:categories
       .where((c)=>index.matchesCategory(c,terms)).toList();
     final results=terms.isEmpty||index==null?<Technician>[]:index.searchRegion(area,terms);
-    return RefreshIndicator(onRefresh:load,child:ListView(
-    key:const PageStorageKey<String>('home-directory-list'),
-    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,3,DirectoryUi.pageInset,16),
-    children:[
-      if(demo)const DemoNotice(),
-      CachedDirectoryNotice(snapshot:_directory.value),
-      if(_availableUpdate!=null&&_dismissedUpdateBuild!=_availableUpdate!.build)...[
-        UpdateNotice(info:_availableUpdate!,onUpdate:openAvailableUpdate,
-          onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
-        const SizedBox(height:12),
+    return RefreshIndicator(onRefresh:load,child:CustomScrollView(
+      key:const PageStorageKey<String>('home-directory-list'),
+      physics:const AlwaysScrollableScrollPhysics(),
+      slivers:[
+        SliverPadding(
+          padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,3,DirectoryUi.pageInset,0),
+          sliver:SliverToBoxAdapter(child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+            if(demo)const DemoNotice(),
+            CachedDirectoryNotice(snapshot:_directory.value),
+            if(_availableUpdate!=null&&_dismissedUpdateBuild!=_availableUpdate!.build)...[
+              UpdateNotice(info:_availableUpdate!,onUpdate:openAvailableUpdate,
+                onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
+              const SizedBox(height:12),
+            ],
+            if(ads.any((ad)=>ad.placement=='slider')&&terms.isEmpty)
+              AdBento(ads:ads,enabled:tab==0,cached:_adsCached,refreshedAt:_adsAt),
+            locationPanel(compact:true),
+            const SizedBox(height:6),
+            TextField(controller:search,style:const TextStyle(fontSize:DirectoryUi.body),
+              onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
+              decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
+                contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:9),
+                prefixIconConstraints:const BoxConstraints(minWidth:42,minHeight:44),
+                prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+                suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},
+                  icon:const Icon(Icons.close)))),
+            const SizedBox(height:9),
+            if(terms.isEmpty)...[
+              Text('الخدمات الأساسية',style:Theme.of(context).textTheme.titleLarge?.copyWith(fontSize:19,height:1.3)),
+              const SizedBox(height:6),
+            ]else...[
+              const SectionLabel('نتائج البحث'),const SizedBox(height:12),
+            ],
+          ])),
+        ),
+        if(terms.isEmpty)
+          SliverPadding(
+            padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,0,DirectoryUi.pageInset,DirectoryUi.homeBottomInset),
+            sliver:homeServicesSliver(homeCategories),
+          )
+        else
+          SliverPadding(
+            padding:const EdgeInsets.fromLTRB(DirectoryUi.pageInset,0,DirectoryUi.pageInset,16),
+            sliver:SliverList(delegate:SliverChildListDelegate([
+              if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
+              if(matchingCategories.isEmpty&&results.isEmpty)const EmptyState(text:'لا توجد نتائج مطابقة'),
+              ...results.take(_homeVisible).map(techCard),
+              if(results.length>_homeVisible)OutlinedButton(onPressed:()=>setState(()=>_homeVisible+=20),
+                child:const Text('عرض المزيد')),
+            ])),
+          ),
       ],
-      if(ads.any((ad)=>ad.placement=='slider')&&terms.isEmpty)
-        AdBento(ads:ads,enabled:tab==0,cached:_adsCached,refreshedAt:_adsAt),
-      locationPanel(),
-      const SizedBox(height:9),
-      TextField(controller:search,style:const TextStyle(fontSize:DirectoryUi.body),onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
-        decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
-          contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
-          prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
-          suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},icon:const Icon(Icons.close)))),
-      const SizedBox(height:12),
-      if(terms.isEmpty)...[
-        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:8),categoriesGrid(homeCategories,showAll:true),
-      ]else...[
-        const SectionLabel('نتائج البحث'),const SizedBox(height:12),
-        if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
-        if(matchingCategories.isEmpty&&results.isEmpty)const EmptyState(text:'لا توجد نتائج مطابقة'),
-        ...results.take(_homeVisible).map(techCard),
-        if(results.length>_homeVisible)OutlinedButton(onPressed:()=>setState(()=>_homeVisible+=20),child:const Text('عرض المزيد')),
-      ],
-    ],
-  ));
+    ));
   }
   Widget serviceRow(ServiceCategory c,int count)=>ListTile(
     contentPadding:const EdgeInsets.symmetric(horizontal:13,vertical:3),
