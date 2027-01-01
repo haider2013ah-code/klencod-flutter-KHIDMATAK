@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.24';
-const appReleaseBuild = 824;
+const appVersion = '8.25';
+const appReleaseBuild = 825;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -217,11 +217,6 @@ String directorySearchText(String value)=>normalizeRegion(value)
   .toLowerCase().replaceAll('ى','ي').replaceAll('ؤ','و').replaceAll('ئ','ي');
 List<String> directorySearchTerms(String value)=>directorySearchText(value)
   .split(RegExp(r'\s+')).where((term)=>term.isNotEmpty).toList();
-bool matchesDirectoryTerms(String value,List<String> terms){
-  if(terms.isEmpty)return true;
-  final normalized=directorySearchText(value);
-  return terms.every((term)=>normalized.contains(term));
-}
 String categorySearchKeywords(ServiceCategory c)=>
   '${c.name} ${c.description} ${serviceGroups[c.group]??''} '
   '${serviceSearchAliases[c.id]??serviceSearchAliases[c.icon]??''}';
@@ -596,15 +591,100 @@ class LocalDataCache {
     }catch(_){AppHealth.record('cache_write');}
   }
 }
+// In-memory indexes for an immutable, region-scoped directory snapshot.
+// No extra HTTP calls or persisted search terms. Preserve the published
+// featured/name ordering. Normalize each technician's search text lazily
+// on the first search instead of doing it again after every keypress.
+class DirectoryIndex {
+  final Map<String,ServiceCategory> _categories=<String,ServiceCategory>{};
+  final Map<String,Technician> _technicians=<String,Technician>{};
+  final Map<String,String> _categoryText=<String,String>{};
+  final Map<String,String> _technicianText=<String,String>{};
+  final List<Technician> _all=<Technician>[];
+  final Map<String,List<Technician>> _byRegion=<String,List<Technician>>{};
+  final Map<String,List<Technician>> _byCategory=<String,List<Technician>>{};
+  final Map<String,String> _regionByTechnician=<String,String>{};
+  final Map<String,Map<String,int>> _counts=<String,Map<String,int>>{};
+  String? _lastRegion,_lastRegionQuery,_lastCategory,_lastCategoryArea,_lastCategoryQuery;
+  List<Technician> _lastRegionResults=const <Technician>[];
+  List<Technician> _lastCategoryResults=const <Technician>[];
+  DirectoryIndex(List<ServiceCategory> categories,List<Technician> technicians){
+    for(final category in categories){
+      _categories[category.id]=category;
+      _categoryText[category.id]=directorySearchText(categorySearchKeywords(category));
+    }
+    for(final tech in technicians){
+      final region=northBasraArea(tech.area);
+      if(region==null)continue;
+      _technicians[tech.id]=tech;
+      _all.add(tech);
+      _regionByTechnician[tech.id]=region;
+      _byRegion.putIfAbsent(region,()=> <Technician>[]).add(tech);
+      _byCategory.putIfAbsent(tech.categoryId,()=> <Technician>[]).add(tech);
+      for(final scope in [allAreas,region]){
+        _counts.putIfAbsent(scope,()=> <String,int>{})
+          .update(tech.categoryId,(value)=>value+1,ifAbsent:()=>1);
+      }
+    }
+  }
+  ServiceCategory? category(String id)=>_categories[id];
+  Technician? technician(String id)=>_technicians[id];
+  List<Technician> regionEntries(String area)=>area==allAreas?_all:(_byRegion[area]??const <Technician>[]);
+  List<Technician> categoryEntries(String id)=>_byCategory[id]??const <Technician>[];
+  Map<String,int> countsFor(String area)=>_counts[area]??const <String,int>{};
+  bool inRegion(Technician tech,String area)=>area==allAreas||_regionByTechnician[tech.id]==area;
+  bool matchesCategory(ServiceCategory category,List<String> terms){
+    if(terms.isEmpty)return true;
+    final text=_categoryText[category.id]??'';
+    return terms.every((term)=>text.contains(term));
+  }
+  bool matchesTechnician(Technician tech,List<String> terms){
+    if(terms.isEmpty)return true;
+    final category=_categoryText[tech.categoryId]??'';
+    String? person;
+    for(final term in terms){
+      if(category.contains(term))continue;
+      person??=_technicianText.putIfAbsent(tech.id,()=>
+        directorySearchText('فني ${tech.name} ${tech.description} ${tech.area}'));
+      if(!person.contains(term))return false;
+    }
+    return true;
+  }
+  // Keep only the most recent query for each entry point. Rebuilding on a
+  // favorite toggle, ad update, tab change, or pagination does not rescan it.
+  List<Technician> searchRegion(String area,List<String> terms){
+    final query=terms.join(' ');
+    if(_lastRegion==area&&_lastRegionQuery==query)return _lastRegionResults;
+    final entries=regionEntries(area);
+    _lastRegionResults=terms.isEmpty?entries:entries.where((t)=>matchesTechnician(t,terms)).toList();
+    _lastRegion=area;_lastRegionQuery=query;
+    return _lastRegionResults;
+  }
+  List<Technician> searchCategory(String id,String area,List<String> terms){
+    final query=terms.join(' ');
+    if(_lastCategory==id&&_lastCategoryArea==area&&_lastCategoryQuery==query)return _lastCategoryResults;
+    final entries=categoryEntries(id);
+    _lastCategoryResults=area==allAreas&&terms.isEmpty?entries:
+      entries.where((t)=>inRegion(t,area)&&matchesTechnician(t,terms)).toList();
+    _lastCategory=id;_lastCategoryArea=area;_lastCategoryQuery=query;
+    return _lastCategoryResults;
+  }
+}
 class DirectorySnapshot {
   final List<ServiceCategory> categories;
   final List<Technician> technicians;
   final DateTime? updatedAt;
   final bool cached;
   final String? revision;
-  const DirectorySnapshot(this.categories,this.technicians,this.updatedAt,{this.cached=false,this.revision});
-  Technician? technician(String id){
-    for(final t in technicians){if(t.id==id)return t;}return null;
+  DirectoryIndex? _index;
+  DirectorySnapshot(this.categories,this.technicians,this.updatedAt,{this.cached=false,this.revision});
+  DirectoryIndex get index=>_index??=DirectoryIndex(categories,technicians);
+  Technician? technician(String id)=>index.technician(id);
+  // A newer timestamp or cached status is not a change to the actual data.
+  DirectorySnapshot withStatus(DateTime? time,{required bool cached,required String? revision}){
+    final next=DirectorySnapshot(categories,technicians,time,cached:cached,revision:revision);
+    next._index=_index;
+    return next;
   }
 }
 String cachedDate(BuildContext context,DateTime time){
@@ -1629,7 +1709,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   String serviceQuery='',favoriteQuery='';
   late Set<String> favorites;
   List<ServiceCategory> categories=[];
-  List<Technician> technicians=[];
   List<BannerAd> ads=[];
   int adRequest=0;
   AppUpdateInfo? _availableUpdate;
@@ -1761,11 +1840,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _setDirectory(DirectorySnapshot? snapshot){
     // Apply the same coverage rule to every source, including legacy cache
     // and demo data, so favorites and detail routes cannot show outside rows.
-    final scoped=snapshot==null?null:DirectorySnapshot(snapshot.categories,
-      snapshot.technicians.where((t)=>isNorthBasraRegion(t.province,t.area)).toList(),
-      snapshot.updatedAt,cached:snapshot.cached,revision:snapshot.revision);
+    final previous=_directory.value;
+    DirectorySnapshot? scoped=null;
+    if(snapshot!=null){
+      if(previous!=null&&identical(snapshot.categories,previous.categories)&&
+          identical(snapshot.technicians,previous.technicians)){
+        // Metadata-only refresh or offline fallback; share the existing index.
+        scoped=previous.withStatus(snapshot.updatedAt,cached:snapshot.cached,revision:snapshot.revision);
+      }else{
+        scoped=DirectorySnapshot(List<ServiceCategory>.unmodifiable(snapshot.categories),
+          List<Technician>.unmodifiable(snapshot.technicians.where((t)=>isNorthBasraRegion(t.province,t.area))),
+          snapshot.updatedAt,cached:snapshot.cached,revision:snapshot.revision);
+      }
+    }
     categories=scoped?.categories??[];
-    technicians=scoped?.technicians??[];
     _directory.value=scoped;
     if(scoped!=null){
       loading=false;
@@ -1991,11 +2079,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void saveFilters(){
     widget.prefs.setString('area',validRegionFilter(area));
   }
-  bool inRegion(Technician t)=>isNorthBasraRegion(t.province,t.area)&&
-    (area==allAreas||northBasraArea(t.area)==area);
-  String categoryName(String id){
-    for(final c in categories){if(c.id==id)return c.name;}return 'خدمات أخرى';
-  }
+  String categoryName(String id)=>_directory.value?.index.category(id)?.name??'خدمات أخرى';
   void toggleFavorite(String id){
     setState((){
       if(!favorites.add(id))favorites.remove(id);
@@ -2112,11 +2196,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   });
   Widget homePage(){
     final terms=directorySearchTerms(query);
-    final categoryKeywords={for(final c in categories)c.id:categorySearchKeywords(c)};
-    final matchingCategories=terms.isEmpty?<ServiceCategory>[]:categories
-      .where((c)=>matchesDirectoryTerms(categoryKeywords[c.id]??'',terms)).toList();
-    final results=terms.isEmpty?<Technician>[]:technicians.where((t)=>inRegion(t)&&
-      matchesDirectoryTerms('فني ${t.name} ${t.description} ${t.area} ${categoryKeywords[t.categoryId]??''}',terms)).toList();
+    final index=_directory.value?.index;
+    final matchingCategories=terms.isEmpty||index==null?<ServiceCategory>[]:categories
+      .where((c)=>index.matchesCategory(c,terms)).toList();
+    final results=terms.isEmpty||index==null?<Technician>[]:index.searchRegion(area,terms);
     return RefreshIndicator(onRefresh:load,child:ListView(
     physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,3,16,16),
     children:[
@@ -2187,13 +2270,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   );
   Widget servicesPage(){
     final terms=directorySearchTerms(serviceQuery);
-    final matches=categories.where((c)=>matchesDirectoryTerms(categorySearchKeywords(c),terms)).toList();
-    // Count published directory entries in the selected region locally.
-    // Includes no new network requests. Zero-count services remain browsable.
-    final counts=<String,int>{};
-    for(final tech in technicians){
-      if(inRegion(tech))counts.update(tech.categoryId,(value)=>value+1,ifAbsent:()=>1);
-    }
+    final index=_directory.value?.index;
+    final matches=index==null?<ServiceCategory>[]:categories.where((c)=>index.matchesCategory(c,terms)).toList();
+    // Instant lookup of the counts computed from this directory revision.
+    final counts=index?.countsFor(area)??const <String,int>{};
     return RefreshIndicator(onRefresh:load,child:ListView(
       key:const PageStorageKey<String>('all-services-list'),
       keyboardDismissBehavior:ScrollViewKeyboardDismissBehavior.onDrag,
@@ -2234,12 +2314,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget favoritesPage(){
     // SharedPreferences already preserves the order of locally saved IDs.
     // Present newest saved entries first, without erasing unlisted IDs.
-    final byId={for(final t in technicians)if(favorites.contains(t.id))t.id:t};
-    final saved=favorites.toList().reversed.map((id)=>byId[id]).whereType<Technician>().toList();
+    final index=_directory.value?.index;
+    final saved=index==null?<Technician>[]:favorites.toList().reversed
+      .map((id)=>index.technician(id)).whereType<Technician>().toList();
     final terms=directorySearchTerms(favoriteQuery);
-    final keywords={for(final c in categories)c.id:categorySearchKeywords(c)};
-    final results=saved.where((t)=>matchesDirectoryTerms(
-      'فني ${t.name} ${t.description} ${t.area} ${keywords[t.categoryId]??''}',terms)).toList();
+    final results=index==null?<Technician>[]:saved.where((t)=>index.matchesTechnician(t,terms)).toList();
     final hidden=favorites.length-saved.length;
     return RefreshIndicator(onRefresh:load,child:ListView(
       key:const PageStorageKey<String>('favorite-directory-list'),
@@ -3606,8 +3685,6 @@ class _CategoryPageState extends State<CategoryPage>{
   final _searchController=TextEditingController();
   String query='';
   int _visible=20;
-  List<Technician> get technicians=>widget.directory.value?.technicians??const [];
-  List<Technician> get all=>technicians.where((t)=>t.categoryId==widget.category.id).toList();
   void _clearSearch(){
     _searchController.clear();
     setState((){query='';_visible=20;});
@@ -3626,17 +3703,15 @@ class _CategoryPageState extends State<CategoryPage>{
   }
   @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
     valueListenable:widget.directory,builder:(context,snapshot,_){
-    if(snapshot==null||!snapshot.categories.any((c)=>c.id==widget.category.id)){
+    final index=snapshot?.index;
+    final category=index?.category(widget.category.id);
+    if(snapshot==null||index==null||category==null){
       return Scaffold(appBar:AppBar(title:Text(widget.category.name)),body:const Center(
         child:EmptyState(text:'القسم غير متاح حالياً. عد إلى الصفحة الرئيسية لتحديث البيانات.')));
     }
-    final category=snapshot.categories.firstWhere((c)=>c.id==widget.category.id);
     final terms=directorySearchTerms(query);
-    final keywords=categorySearchKeywords(category);
-    final directoryEntries=all;
-    final results=directoryEntries.where((t)=>isNorthBasraRegion(t.province,t.area)&&
-      (area==allAreas||northBasraArea(t.area)==area)&&
-      matchesDirectoryTerms('فني ${t.name} ${t.description} ${t.area} $keywords',terms)).toList();
+    final directoryEntries=index.categoryEntries(category.id);
+    final results=index.searchCategory(category.id,area,terms);
     final count=results.length<_visible?results.length:_visible;
     return Scaffold(appBar:AppBar(title:Text(category.name)),body:ListView.builder(
       padding:const EdgeInsets.fromLTRB(16,3,16,16),
@@ -4119,8 +4194,7 @@ class _TechnicianDetailState extends State<TechnicianDetail>{
     final t=snapshot?.technician(widget.tech.id);
     if(t==null)return Scaffold(appBar:AppBar(title:const Text('تفاصيل الفني')),
       body:const Center(child:EmptyState(text:'هذا الفني غير متاح حالياً.')));
-    String category=widget.category;
-    for(final c in snapshot!.categories){if(c.id==t.categoryId){category=c.name;break;}}
+    final category=snapshot?.index.category(t.categoryId)?.name??widget.category;
     return Scaffold(
       appBar:AppBar(title:const Text('تفاصيل الفني'),actions:[
         IconButton(tooltip:'المفضلة',onPressed:(){widget.onFavorite();setState((){});},
