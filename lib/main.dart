@@ -2,8 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' show Random;
 import 'dart:typed_data';
-import 'dart:ui' show PlatformDispatcher;
-import 'package:flutter/foundation.dart' show kReleaseMode, compute;
+import 'dart:ui' show PlatformDispatcher,ImageFilter;
+import 'package:flutter/foundation.dart' show kReleaseMode, compute, LicenseRegistry, LicenseEntryWithLineBreaks;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderAbstractViewport;
 import 'package:flutter/services.dart';
@@ -22,6 +22,21 @@ const mutedGold = Color(0xFF81662C);
 const paper = Color(0xFFF6F5F1);
 const night = Color(0xFF111514);
 const darkSurface = Color(0xFF202524);
+const appFont='Tajawal';
+
+// Match the app backdrop and prevent the platform's default grey contrast
+// scrim on edge-to-edge Android builds. Legacy builds use the explicit color.
+SystemUiOverlayStyle themedSystemBars(Brightness brightness,Color background){
+  final dark=brightness==Brightness.dark;
+  return SystemUiOverlayStyle(
+    statusBarColor:background,statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
+    statusBarBrightness:dark?Brightness.dark:Brightness.light,
+    systemStatusBarContrastEnforced:false,
+    systemNavigationBarColor:background,systemNavigationBarDividerColor:background,
+    systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark,
+    systemNavigationBarContrastEnforced:false,
+  );
+}
 
 // Shared adaptive palette. Gold is the brand accent, not the background of
 // every surface; light mode uses warm ivory and dark mode uses charcoal.
@@ -113,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.20';
-const appReleaseBuild = 820;
+const appVersion = '8.21';
+const appReleaseBuild = 821;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -831,6 +846,10 @@ class _HealthSettingsState extends State<HealthSettings>{
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  LicenseRegistry.addLicense(() async* {
+    final license=await rootBundle.loadString('assets/fonts/OFL.txt');
+    yield LicenseEntryWithLineBreaks(const ['Tajawal'],license);
+  });
   final prefs = await SharedPreferences.getInstance();
   AppHealth.init(prefs);
   AppAnalytics.init(prefs);
@@ -889,7 +908,9 @@ class _KhidmatakState extends State<Khidmatak> {
       surface:surface, onSurface:dark?const Color(0xFFF5F4EF):ink,
       outline: outline, outlineVariant:outline,
     );
-    final base=ThemeData(useMaterial3:true,brightness:b,colorScheme:scheme);
+    final base=ThemeData(useMaterial3:true,brightness:b,colorScheme:scheme,fontFamily:appFont,
+      splashFactory:InkRipple.splashFactory,highlightColor:primary.withOpacity(.06),
+      splashColor:primary.withOpacity(.13));
     return base.copyWith(
       scaffoldBackgroundColor:background, cardColor:surface,
       textTheme:base.textTheme.copyWith(
@@ -915,15 +936,9 @@ class _KhidmatakState extends State<Khidmatak> {
         textStyle:const TextStyle(fontWeight:FontWeight.w700),
       )),
       appBarTheme:AppBarTheme(backgroundColor:background,foregroundColor:scheme.onSurface,
-        surfaceTintColor:Colors.transparent,centerTitle:true,elevation:0,toolbarHeight:64,
-        titleTextStyle:TextStyle(color:scheme.onSurface,fontSize:19,fontWeight:FontWeight.w800),
-        systemOverlayStyle:SystemUiOverlayStyle(
-          statusBarColor:background,
-          statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
-          statusBarBrightness:dark?Brightness.dark:Brightness.light,
-          systemNavigationBarColor:background,
-          systemNavigationBarDividerColor:background,
-          systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark)),
+        surfaceTintColor:Colors.transparent,centerTitle:true,elevation:0,toolbarHeight:56,
+        titleTextStyle:TextStyle(color:scheme.onSurface,fontFamily:appFont,fontSize:19,fontWeight:FontWeight.w800),
+        systemOverlayStyle:themedSystemBars(b,background)),
       inputDecorationTheme:InputDecorationTheme(
         filled:true, fillColor:surface, isDense:true,
         border:OutlineInputBorder(borderRadius:BorderRadius.circular(15),borderSide:BorderSide(color:outline)),
@@ -941,7 +956,11 @@ class _KhidmatakState extends State<Khidmatak> {
     theme:theme(Brightness.light), darkTheme:theme(Brightness.dark), themeMode:mode,
     builder:(ctx,child){
       final reduceMotion=MediaQuery.of(ctx).disableAnimations;
-      return Stack(fit:StackFit.expand,children:[
+      final theme=Theme.of(ctx);
+      return AnnotatedRegion<SystemUiOverlayStyle>(
+        value:themedSystemBars(theme.brightness,theme.scaffoldBackgroundColor),
+        child:ColoredBox(color:theme.scaffoldBackgroundColor,
+          child:Stack(fit:StackFit.expand,children:[
         AbsorbPointer(absorbing:_showSplash,
           child:ExcludeSemantics(excluding:_showSplash,child:child??const SizedBox.expand())),
         Positioned.fill(child:IgnorePointer(ignoring:!_showSplash,
@@ -951,7 +970,7 @@ class _KhidmatakState extends State<Khidmatak> {
                 :const SizedBox.expand(key:ValueKey('brand-ready')),
           ),
         )),
-      ]);
+      ])));
     },
     home:onboarded?Home(prefs:widget.prefs,mode:mode,onMode:setMode)
       :Onboarding(onDone:(){widget.prefs.setBool('onboarded',true);setState(()=>onboarded=true);}),
@@ -982,11 +1001,7 @@ class _OnboardingState extends State<Onboarding> {
     return Scaffold(
       backgroundColor:canvasColor,
       body:AnnotatedRegion<SystemUiOverlayStyle>(
-        value:SystemUiOverlayStyle(statusBarColor:canvasColor,
-          statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
-          statusBarBrightness:dark?Brightness.dark:Brightness.light,
-          systemNavigationBarColor:canvasColor,
-          systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark),
+        value:themedSystemBars(Theme.of(context).brightness,canvasColor),
         child:DecoratedBox(
           decoration:BoxDecoration(gradient:RadialGradient(
             center:const Alignment(0,-.17),radius:1.04,
@@ -1220,7 +1235,7 @@ class BrandWordmark extends StatelessWidget {
     textDirection:TextDirection.ltr,
     child:Text.rich(TextSpan(style:TextStyle(
       color:Theme.of(context).colorScheme.onSurface,
-      fontSize:fontSize,fontWeight:FontWeight.w900,letterSpacing:.4,
+      fontFamily:'Roboto',fontSize:fontSize,fontWeight:FontWeight.w900,letterSpacing:.4,
     ),children:[
       const TextSpan(text:'KHIDMA'),
       TextSpan(text:'TAK',style:TextStyle(color:accentColor(context))),
@@ -1245,15 +1260,8 @@ class BrandSplash extends StatelessWidget {
   @override Widget build(BuildContext context){
     final reduceMotion=MediaQuery.of(context).disableAnimations;
     final background=Theme.of(context).scaffoldBackgroundColor;
-    final dark=isNight(context);
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value:SystemUiOverlayStyle(
-        statusBarColor:background,
-        statusBarIconBrightness:dark?Brightness.light:Brightness.dark,
-        statusBarBrightness:dark?Brightness.dark:Brightness.light,
-        systemNavigationBarColor:background,
-        systemNavigationBarIconBrightness:dark?Brightness.light:Brightness.dark,
-      ),
+      value:themedSystemBars(Theme.of(context).brightness,background),
       child:ColoredBox(color:background,child:SafeArea(child:Center(
         child:Padding(padding:const EdgeInsets.symmetric(horizontal:32),
           child:TweenAnimationBuilder<double>(
@@ -1552,6 +1560,12 @@ class AdTile extends StatelessWidget {
             LayoutBuilder(builder:(context,box)=>CachedNetworkImage(
               imageUrl:image.toString(),fit:pictureOnly?BoxFit.contain:BoxFit.cover,alignment:Alignment.center,
               memCacheWidth:mediaDecodeWidth(context,box.maxWidth,min:192,max:1000),
+              imageBuilder:pictureOnly&&isSlider?(context,provider)=>Stack(fit:StackFit.expand,children:[
+                ImageFiltered(imageFilter:ImageFilter.blur(sigmaX:13,sigmaY:13),
+                  child:Image(image:provider,fit:BoxFit.cover,filterQuality:FilterQuality.low)),
+                ColoredBox(color:fillColor.withOpacity(.48)),
+                Image(image:provider,fit:BoxFit.contain,filterQuality:FilterQuality.medium),
+              ]):null,
               placeholder:(_,__)=>background,
               fadeInDuration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:150),
               errorWidget:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)]))),
@@ -1989,24 +2003,24 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final dark=isNight(context);
     final primary=accentColor(context);
     return Material(
-      color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(20),clipBehavior:Clip.antiAlias,
+      color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(16),clipBehavior:Clip.antiAlias,
       child:InkWell(onTap:filterSheet,child:Container(
         decoration:BoxDecoration(
           gradient:LinearGradient(colors:dark
               ?const [Color(0xFF212725),Color(0xFF171B1B)]
               :const [Color(0xFFFFFFFF),Color(0xFFFAF7EF)]),
-          borderRadius:BorderRadius.circular(20),border:Border.all(
+          borderRadius:BorderRadius.circular(16),border:Border.all(
               color:dark?gold.withOpacity(.24):borderColor(context))),
-        padding:const EdgeInsets.symmetric(vertical:15,horizontal:16),
+        padding:const EdgeInsets.symmetric(vertical:8,horizontal:12),
         child:Row(children:[
-          Container(width:42,height:42,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(13)),
-            child:Icon(Icons.location_on_outlined,color:primary,size:25)),
-          const SizedBox(width:12),
+          Container(width:36,height:36,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(11)),
+            child:Icon(Icons.location_on_outlined,color:primary,size:22)),
+          const SizedBox(width:10),
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:12,fontWeight:FontWeight.w500)),
-            const SizedBox(height:3),
+            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:11.5,fontWeight:FontWeight.w500)),
+            const SizedBox(height:1),
             Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis,
-              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:15,fontWeight:FontWeight.w700)),
+              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:14.5,fontWeight:FontWeight.w700)),
           ])),
           Icon(Icons.keyboard_arrow_down_rounded,color:primary,size:23),
         ]),
@@ -2024,16 +2038,16 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     return GridView.builder(
       padding:EdgeInsets.zero,physics:const NeverScrollableScrollPhysics(),shrinkWrap:true,itemCount:list.length+(showAll?1:0),
       gridDelegate:SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount:cross,crossAxisSpacing:9,mainAxisSpacing:9,
-        mainAxisExtent:scale>16?78.0+scale*3:111.0),
+        mainAxisExtent:scale>16?78.0+scale*3:97.0+((scale-12).clamp(0,4)*2.5).toDouble()),
       itemBuilder:(context,i){
         if(showAll&&i==list.length){
-          return Material(color:accentColor(context),borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
+          return Material(color:accentColor(context),borderRadius:BorderRadius.circular(15),clipBehavior:Clip.antiAlias,
             child:InkWell(onTap:(){
               serviceSearch.clear();setState(()=>serviceQuery='');selectTab(1);
-            },child:Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:8),child:Column(
+            },child:Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:6),child:Column(
               mainAxisAlignment:MainAxisAlignment.center,children:[
-                Icon(Icons.grid_view_rounded,size:35,color:Theme.of(context).colorScheme.onPrimary),
-                const SizedBox(height:8),
+                Icon(Icons.grid_view_rounded,size:30,color:Theme.of(context).colorScheme.onPrimary),
+                const SizedBox(height:6),
                 Text('جميع الخدمات',textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
                   style:TextStyle(color:Theme.of(context).colorScheme.onPrimary,fontSize:13,fontWeight:FontWeight.w800)),
               ],
@@ -2042,15 +2056,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         }
         final c=list[i];
         return Material(
-          color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(17),clipBehavior:Clip.antiAlias,
+          color:Theme.of(context).cardColor,borderRadius:BorderRadius.circular(15),clipBehavior:Clip.antiAlias,
           child:InkWell(onTap:()=>openCategory(c),child:Container(
-            padding:const EdgeInsets.symmetric(horizontal:5,vertical:9),
-            decoration:BoxDecoration(border:Border.all(color:borderColor(context)),borderRadius:BorderRadius.circular(17)),
+            padding:const EdgeInsets.symmetric(horizontal:5,vertical:6),
+            decoration:BoxDecoration(border:Border.all(color:borderColor(context)),borderRadius:BorderRadius.circular(15)),
             child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-              ServiceMark(code:c.icon,size:46),
-              const SizedBox(height:9),
+              ServiceMark(code:c.icon,size:40),
+              const SizedBox(height:6),
               Text(c.name,textAlign:TextAlign.center,maxLines:2,overflow:TextOverflow.ellipsis,
-                style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w700,fontSize:12.5,height:1.3)),
+                style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontWeight:FontWeight.w700,fontSize:12.5,height:1.28)),
             ]),
           )),
         );
@@ -2061,7 +2075,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   Widget homePage(){
     final results=query.trim().isEmpty?<Technician>[]:technicians.where((t)=>inRegion(t)&&matches(t)).toList();
     return RefreshIndicator(onRefresh:load,child:ListView(
-    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,5,16,24),
+    physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.fromLTRB(16,3,16,16),
     children:[
       if(demo)const DemoNotice(),
       CachedDirectoryNotice(snapshot:_directory.value),
@@ -2074,16 +2088,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
           child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
         AdBento(ads:ads,enabled:tab==0),
-        const SizedBox(height:12),
+        const SizedBox(height:8),
       ],
       locationPanel(),
-      const SizedBox(height:12),
-      TextField(controller:search,onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
-        decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
+      const SizedBox(height:9),
+      TextField(controller:search,style:const TextStyle(fontSize:14.5),onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
+        decoration:InputDecoration(hintText:'ابحث عن فني أو خدمة',
+          contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
+          prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
           suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},icon:const Icon(Icons.close)))),
-      const SizedBox(height:23),
+      const SizedBox(height:15),
       if(query.trim().isEmpty)...[
-        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:12),categoriesGrid(homeCategories,showAll:true),
+        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:9),categoriesGrid(homeCategories,showAll:true),
       ]else...[
         const SectionLabel('نتائج البحث'),const SizedBox(height:12),
         if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
@@ -2273,7 +2289,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           if(context.mounted)ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content:Text('تم نسخ الخطأ')));}),
       const SizedBox(height:8),const Text('الإصدار $appVersion',textAlign:TextAlign.center),
     ]))):IndexedStack(index:tab,children:[homePage(),servicesPage(),favoritesPage(),settingsPage()]),
-    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(22,5,22,9),child:CircleNav(index:tab,onSelect:selectTab))),
+    bottomNavigationBar:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(18,4,18,6),child:CircleNav(index:tab,onSelect:selectTab))),
   );
 }
 
@@ -3441,23 +3457,23 @@ class CircleNav extends StatelessWidget {
   static const icons=[Icons.home_outlined,Icons.grid_view_outlined,Icons.favorite_border_rounded,Icons.settings_outlined];
   static const labels=['الرئيسية','الخدمات','المفضلة','الإعدادات'];
   @override Widget build(BuildContext context)=>Container(
-    height:62,padding:const EdgeInsets.symmetric(horizontal:10),
+    height:56,padding:const EdgeInsets.symmetric(horizontal:9),
     decoration:BoxDecoration(
-      color:isNight(context)?const Color(0xFF252629):Colors.white,
+      color:isNight(context)?darkSurface:Colors.white,
       borderRadius:BorderRadius.circular(40),
       border:Border.all(color:isNight(context)?gold.withOpacity(.10):const Color(0xFFE4DCCA)),
       boxShadow:[BoxShadow(color:Colors.black.withOpacity(isNight(context) ? .13 : .07),
         blurRadius:20,offset:const Offset(0,6))]),
     child:LayoutBuilder(builder:(context,c){
       final slot=c.maxWidth/4;
-      final diameter=slot<52?slot-4:50.0;
+      final diameter=slot<46?slot-4:44.0;
       return Stack(alignment:Alignment.center,children:[
-        AnimatedPositioned(duration:const Duration(milliseconds:300),curve:Curves.easeInOutCubic,
-          right:slot*index+(slot-diameter)/2,top:(60-diameter)/2,width:diameter,height:diameter,
+        AnimatedPositioned(duration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:240),curve:Curves.easeInOutCubic,
+          right:slot*index+(slot-diameter)/2,top:(54-diameter)/2,width:diameter,height:diameter,
           child:const DecoratedBox(decoration:BoxDecoration(color:gold,shape:BoxShape.circle))),
         Row(textDirection:TextDirection.rtl,children:List.generate(4,(i)=>Expanded(child:Semantics(button:true,selected:i==index,label:labels[i],
           child:Tooltip(message:labels[i],child:GestureDetector(behavior:HitTestBehavior.opaque,onTap:()=>onSelect(i),
-            child:SizedBox(height:60,child:Icon(icons[i],size:26,color:i==index?ink:subtleText(context))))))))),
+            child:SizedBox(height:54,child:Icon(icons[i],size:24,color:i==index?ink:subtleText(context))))))))),
       ]);
     }),
   );
