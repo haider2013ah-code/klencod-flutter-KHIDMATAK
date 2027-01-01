@@ -113,8 +113,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.19';
-const appReleaseBuild = 819;
+const appVersion = '8.20';
+const appReleaseBuild = 820;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -203,10 +203,8 @@ class ServiceCategory {
   );
 }
 
-const adPlacements = <String>['slider','top','bottom'];
 const adLimitPerPlacement = 12;
 const adWideRatio = 3.0;
-const adSideRatio = 2.0;
 const adFooterHeight = 28.0;
 
 class BannerAd {
@@ -1314,42 +1312,21 @@ class TextPanel extends StatelessWidget{
   );
 }
 
+// Keep only the rotating full-width header. Side placements stay in the
+// database for existing versions and can be reassigned in administration.
 class AdBento extends StatelessWidget {
   final List<BannerAd> ads;
   final bool enabled;
   const AdBento({super.key,required this.ads,required this.enabled});
-  // Each position has an independent bounded queue. Keeping a key per
-  // position preserves its page and pause state through ordinary refreshes.
-  Widget carousel(List<BannerAd> items,String placement)=>AdCarousel(
-    key:ValueKey('$placement:${items.map((a)=>a.id).join(',')}'),
-    ads:items,enabled:enabled,placement:placement);
   @override Widget build(BuildContext context){
     final slides=ads.where((ad)=>ad.placement=='slider').take(adLimitPerPlacement).toList();
-    final tops=ads.where((ad)=>ad.placement=='top').take(adLimitPerPlacement).toList();
-    final bottoms=ads.where((ad)=>ad.placement=='bottom').take(adLimitPerPlacement).toList();
-    final hasTop=tops.isNotEmpty,hasBottom=bottoms.isNotEmpty;
-    final hasSides=hasTop||hasBottom;
-    if(slides.isEmpty&&!hasSides)return const SizedBox.shrink();
+    if(slides.isEmpty)return const SizedBox.shrink();
     return LayoutBuilder(builder:(context,constraints){
       final w=constraints.maxWidth;
       final wideHeight=(w/adWideRatio).clamp(100.0,180.0).toDouble();
-      final bothSides=hasTop&&hasBottom;
-      final sideWidth=bothSides?(w-9)/2:w;
-      final sideHeight=bothSides
-        ?(sideWidth/adSideRatio).clamp(72.0,140.0).toDouble():wideHeight;
-      // Design 02: a landscape banner above a row of two independently
-      // rotating landscape cards. An empty placement takes no space.
-      return Column(mainAxisSize:MainAxisSize.min,children:[
-        if(slides.isNotEmpty)
-          SizedBox(width:w,height:wideHeight+adFooterHeight,child:carousel(slides,'slider')),
-        if(slides.isNotEmpty&&hasSides)const SizedBox(height:8),
-        if(hasSides)SizedBox(height:sideHeight+adFooterHeight,child:Row(
-          textDirection:TextDirection.rtl,children:[
-            if(hasTop)Expanded(child:carousel(tops,'top')),
-            if(bothSides)const SizedBox(width:9),
-            if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
-          ])),
-      ]);
+      return SizedBox(width:w,height:wideHeight+adFooterHeight,child:AdCarousel(
+        key:ValueKey('slider:${slides.map((a)=>a.id).join(',')}'),
+        ads:slides,enabled:enabled,placement:'slider'));
     });
   }
 }
@@ -1714,7 +1691,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     final savedAds=_cache.read('ads',lifetime:LocalDataCache.adsLifetime);
     if(savedAds!=null){
       try{
-        ads=LocalDataCache.rows(savedAds.data['rows']).map(BannerAd.fromJson).toList();
+        ads=LocalDataCache.rows(savedAds.data['rows']).map(BannerAd.fromJson)
+          .where((ad)=>ad.placement=='slider').take(adLimitPerPlacement).toList();
         _adsAt=savedAds.savedAt;_adsCached=true;
       }catch(_){}
     }
@@ -1751,13 +1729,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _loadingAds=true;
     final request=++adRequest;
     try{
-      final groups=await Future.wait(adPlacements.map((placement)=>Directory.getRows('ads',{
+      final rows=await Directory.getRows('ads',{
         'select':'id,title,subtitle,image_url,target_url,image_only,placement',
-        'active':'eq.true','placement':'eq.$placement',
+        'active':'eq.true','placement':'eq.slider',
         'order':'sort_order.asc,id.asc','limit':'$adLimitPerPlacement',
-      })),eagerError:true).timeout(const Duration(seconds:10));
-      final rows=<Map<String,dynamic>>[for(final group in groups)...group];
-      final next=rows.map(BannerAd.fromJson).toList();
+      }).timeout(const Duration(seconds:10));
+      final next=rows.map(BannerAd.fromJson).where((ad)=>ad.placement=='slider')
+        .take(adLimitPerPlacement).toList();
       if(mounted && request==adRequest){
         final now=DateTime.now();
         setState((){ads=next;_adsAt=now;_adsFailed=false;_adsCached=false;});
@@ -2092,7 +2070,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
         const SizedBox(height:12),
       ],
-      if(ads.isNotEmpty && query.trim().isEmpty)...[
+      if(ads.any((ad)=>ad.placement=='slider') && query.trim().isEmpty)...[
         if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
           child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
         AdBento(ads:ads,enabled:tab==0),
