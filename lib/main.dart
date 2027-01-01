@@ -112,8 +112,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.14';
-const appReleaseBuild = 814;
+const appVersion = '8.15';
+const appReleaseBuild = 815;
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -199,6 +199,9 @@ class ServiceCategory {
     homeRank:int.tryParse('${j['home_rank']}'),
   );
 }
+
+const adPlacements = <String>['slider','top','bottom'];
+const adLimitPerPlacement = 12;
 
 class BannerAd {
   final String id,title,subtitle,placement;
@@ -1183,47 +1186,51 @@ class AdBento extends StatelessWidget {
   final List<BannerAd> ads;
   final bool enabled;
   const AdBento({super.key,required this.ads,required this.enabled});
+  // Each position has an independent bounded queue. Keeping a key per
+  // position preserves its page and pause state through ordinary refreshes.
+  Widget carousel(List<BannerAd> items,String placement)=>AdCarousel(
+    key:ValueKey('$placement:${items.map((a)=>a.id).join(',')}'),
+    ads:items,enabled:enabled,placement:placement);
   @override Widget build(BuildContext context){
-    if(ads.isEmpty)return const SizedBox.shrink();
-    final slides=ads.where((ad)=>ad.placement=='slider').take(12).toList();
-    final tops=ads.where((ad)=>ad.placement=='top').toList();
-    final bottoms=ads.where((ad)=>ad.placement=='bottom').toList();
-    final top=tops.isEmpty?null:tops.first;
-    final bottom=bottoms.isEmpty?null:bottoms.first;
-    final hasSides=top!=null||bottom!=null;
+    final slides=ads.where((ad)=>ad.placement=='slider').take(adLimitPerPlacement).toList();
+    final tops=ads.where((ad)=>ad.placement=='top').take(adLimitPerPlacement).toList();
+    final bottoms=ads.where((ad)=>ad.placement=='bottom').take(adLimitPerPlacement).toList();
+    final hasTop=tops.isNotEmpty,hasBottom=bottoms.isNotEmpty;
+    final hasSides=hasTop||hasBottom;
+    if(slides.isEmpty&&!hasSides)return const SizedBox.shrink();
     return LayoutBuilder(builder:(context,constraints){
       final w=constraints.maxWidth;
       if(slides.isEmpty){
         return SizedBox(height:(w*.46).clamp(118.0,210.0).toDouble(),child:Row(children:[
-          if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
-          if(top!=null&&bottom!=null)const SizedBox(width:9),
-          if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+          if(hasTop)Expanded(child:carousel(tops,'top')),
+          if(hasTop&&hasBottom)const SizedBox(width:9),
+          if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
         ]));
       }
       if(!hasSides){
         return SizedBox(height:(w/2.25).clamp(130.0,260.0).toDouble(),
-          child:AdCarousel(ads:slides,enabled:enabled));
+          child:carousel(slides,'slider'));
       }
       final height=(w*.91).clamp(250.0,360.0).toDouble();
       if(w<270||MediaQuery.textScalerOf(context).scale(14)>21){
         return Column(children:[
-          SizedBox(height:170,child:AdCarousel(ads:slides,enabled:enabled)),
+          SizedBox(height:170,child:carousel(slides,'slider')),
           const SizedBox(height:9),SizedBox(height:125,child:Row(children:[
-            if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
-            if(top!=null&&bottom!=null)const SizedBox(width:9),
-            if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+            if(hasTop)Expanded(child:carousel(tops,'top')),
+            if(hasTop&&hasBottom)const SizedBox(width:9),
+            if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
           ])),
         ]);
       }
       // Arabic (RTL): the stacked ads are on the right; the carousel is on the left.
       return SizedBox(height:height,child:Row(textDirection:TextDirection.rtl,children:[
         Expanded(child:Column(children:[
-          if(top!=null)Expanded(child:AdTile(ad:top,golden:true)),
-          if(top!=null&&bottom!=null)const SizedBox(height:9),
-          if(bottom!=null)Expanded(child:AdTile(ad:bottom,golden:false)),
+          if(hasTop)Expanded(child:carousel(tops,'top')),
+          if(hasTop&&hasBottom)const SizedBox(height:9),
+          if(hasBottom)Expanded(child:carousel(bottoms,'bottom')),
         ])),
         const SizedBox(width:9),
-        Expanded(child:AdCarousel(ads:slides,enabled:enabled)),
+        Expanded(child:carousel(slides,'slider')),
       ]));
     });
   }
@@ -1231,7 +1238,11 @@ class AdBento extends StatelessWidget {
 class AdCarousel extends StatefulWidget {
   final List<BannerAd> ads;
   final bool enabled;
-  const AdCarousel({super.key,required this.ads,required this.enabled});
+  final String placement;
+  const AdCarousel({super.key,required this.ads,required this.enabled,this.placement='slider'});
+  bool get main=>placement=='slider';
+  bool get golden=>placement=='top';
+  Duration get interval=>Duration(seconds:placement=='top'?6:placement=='bottom'?7:5);
   @override State<AdCarousel> createState()=>_AdCarouselState();
 }
 class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
@@ -1244,7 +1255,7 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
   bool reducedMotion=false;
   @override void initState(){
     super.initState();
-    controller=PageController(initialPage:widget.ads.length>1?widget.ads.length*1000:0);
+    controller=PageController(initialPage:widget.ads.length>1?widget.ads.length*1000:0,keepPage:false);
     WidgetsBinding.instance.addObserver(this);
     resumed=WidgetsBinding.instance.lifecycleState==null||
       WidgetsBinding.instance.lifecycleState==AppLifecycleState.resumed;
@@ -1256,7 +1267,7 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
   }
   @override void didUpdateWidget(covariant AdCarousel oldWidget){
     super.didUpdateWidget(oldWidget);
-    if(oldWidget.enabled!=widget.enabled)restart();
+    if(oldWidget.enabled!=widget.enabled||oldWidget.interval!=widget.interval)restart();
   }
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     resumed=state==AppLifecycleState.resumed;restart();
@@ -1264,46 +1275,66 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
   void restart(){
     timer?.cancel();timer=null;
     if(!widget.enabled||!resumed||touching||userPaused||reducedMotion||widget.ads.length<2)return;
-    timer=Timer.periodic(const Duration(seconds:5),(_){
-      if(!mounted||!controller.hasClients)return;
+    timer=Timer.periodic(widget.interval,(_){
+      if(!mounted||!controller.hasClients||controller.position.isScrollingNotifier.value)return;
       final page=controller.page?.round()??controller.initialPage;
       controller.animateToPage(page+1,duration:const Duration(milliseconds:500),curve:Curves.easeInOutCubic);
     });
   }
+  void togglePause(){setState(()=>userPaused=!userPaused);restart();}
   @override void dispose(){timer?.cancel();controller.dispose();WidgetsBinding.instance.removeObserver(this);super.dispose();}
+  Widget compactControls(BuildContext context){
+    final counter=Text('${current+1}/${widget.ads.length}',textDirection:TextDirection.ltr,
+      style:TextStyle(color:controlInk(context),fontSize:10,fontWeight:FontWeight.w700));
+    final content=Row(mainAxisSize:MainAxisSize.min,children:[
+      if(!reducedMotion)...[
+        Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:controlInk(context),size:15),
+        const SizedBox(width:3),
+      ],
+      counter,
+    ]);
+    return Positioned(bottom:6,left:7,child:Material(color:controlSurface(context),borderRadius:BorderRadius.circular(20),
+      child:reducedMotion?Padding(padding:const EdgeInsets.symmetric(horizontal:6,vertical:5),child:content)
+        :Tooltip(message:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
+          child:InkWell(onTap:togglePause,borderRadius:BorderRadius.circular(20),
+            child:Padding(padding:const EdgeInsets.symmetric(horizontal:7,vertical:7),child:content)))));
+  }
   @override Widget build(BuildContext context){
     if(widget.ads.isEmpty)return const SizedBox.shrink();
     final many=widget.ads.length>1;
+    if(!many)return AdTile(ad:widget.ads.first,golden:widget.golden,isSlider:widget.main);
     return ClipRRect(borderRadius:BorderRadius.circular(19),child:Listener(
       onPointerDown:(_){touching=true;restart();},
       onPointerUp:(_){touching=false;restart();},
       onPointerCancel:(_){touching=false;restart();},
       child:Stack(fit:StackFit.expand,children:[
         PageView.builder(
-          controller:controller,itemCount:many?null:1,
-          physics:many?const PageScrollPhysics():const NeverScrollableScrollPhysics(),
+          controller:controller,
+          physics:const PageScrollPhysics(),
           onPageChanged:(i)=>setState(()=>current=i%widget.ads.length),
-          itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],isSlider:true,hasIndicators:many),
+          itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],
+            golden:widget.golden,isSlider:widget.main,hasIndicators:true),
         ),
-        if(many&&!reducedMotion)
+        if(widget.main&&!reducedMotion)
           Positioned(top:8,left:8,child:Material(color:controlSurface(context),shape:const CircleBorder(),
             child:IconButton(
               tooltip:userPaused?'تشغيل الإعلانات':'إيقاف حركة الإعلانات',
               visualDensity:VisualDensity.compact,padding:const EdgeInsets.all(7),
               constraints:const BoxConstraints(minHeight:34,minWidth:34),
               icon:Icon(userPaused?Icons.play_arrow_rounded:Icons.pause_rounded,color:controlInk(context),size:20),
-              onPressed:(){setState(()=>userPaused=!userPaused);restart();},
+              onPressed:togglePause,
             ))),
-        if(many)
+        if(widget.main)
           Positioned(bottom:9,left:8,right:8,child:Center(child:Container(
             padding:const EdgeInsets.symmetric(horizontal:7,vertical:6),
             decoration:BoxDecoration(color:controlSurface(context),borderRadius:BorderRadius.circular(24)),
             child:Wrap(alignment:WrapAlignment.center,spacing:4,runSpacing:4,children:[
               for(var i=0;i<widget.ads.length;i++)
-                AnimatedContainer(duration:const Duration(milliseconds:180),width:i==current?13:5,height:5,
+                AnimatedContainer(duration:reducedMotion?Duration.zero:const Duration(milliseconds:180),width:i==current?13:5,height:5,
                   decoration:BoxDecoration(color:i==current?accentColor(context):controlInk(context).withOpacity(.38),borderRadius:BorderRadius.circular(8))),
             ]),
           ))),
+        if(!widget.main)compactControls(context),
       ]),
     ));
   }
@@ -1330,7 +1361,8 @@ class AdTile extends StatelessWidget {
       final small=!isSlider;
       return Align(alignment:isSlider?AlignmentDirectional.bottomStart:AlignmentDirectional.topStart,
         child:Padding(
-          padding:EdgeInsetsDirectional.fromSTEB(11,isSlider?36:10,11,hasIndicators?34:12),
+          padding:EdgeInsetsDirectional.fromSTEB(11,isSlider?36:10,
+            small&&hasIndicators&&ad.target!=null?34:11,hasIndicators?34:12),
           child:Column(mainAxisSize:MainAxisSize.min,crossAxisAlignment:CrossAxisAlignment.start,children:[
             if(isSlider)
               Container(padding:const EdgeInsets.symmetric(horizontal:7,vertical:3),
@@ -1394,10 +1426,11 @@ class AdTile extends StatelessWidget {
               decoration:BoxDecoration(color:Colors.black45,borderRadius:BorderRadius.circular(7)),
               child:const Text('إعلان',style:TextStyle(color:Colors.white,fontSize:10)))),
           if(!isSlider&&!pictureOnly)
-            PositionedDirectional(bottom:7,end:9,child:Text('إعلان',style:TextStyle(
+            PositionedDirectional(bottom:7,start:hasIndicators?9:null,end:hasIndicators?null:9,child:Text('إعلان',style:TextStyle(
               color:image==null&&(golden||!dark)?(golden?const Color(0xFF59461E):mutedGold):Colors.white70,fontSize:9,fontWeight:FontWeight.w600))),
           if(target!=null)
-            PositionedDirectional(bottom:hasIndicators?34:8,end:8,child:Container(width:25,height:25,
+            PositionedDirectional(top:!isSlider&&hasIndicators?8:null,
+              bottom:!isSlider&&hasIndicators?null:hasIndicators?34:8,end:8,child:Container(width:25,height:25,
               decoration:BoxDecoration(color:Colors.black38,borderRadius:BorderRadius.circular(8)),
               child:const Icon(Icons.open_in_new_rounded,color:Colors.white,size:13))),
         ])),
@@ -1566,10 +1599,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _loadingAds=true;
     final request=++adRequest;
     try{
-      final rows=await Directory.getRows('ads',{
+      final groups=await Future.wait(adPlacements.map((placement)=>Directory.getRows('ads',{
         'select':'id,title,subtitle,image_url,target_url,image_only,placement',
-        'active':'eq.true','order':'sort_order.asc,id.asc','limit':'60',
-      }).timeout(const Duration(seconds:10));
+        'active':'eq.true','placement':'eq.$placement',
+        'order':'sort_order.asc,id.asc','limit':'$adLimitPerPlacement',
+      })),eagerError:true).timeout(const Duration(seconds:10));
+      final rows=<Map<String,dynamic>>[for(final group in groups)...group];
       final next=rows.map(BannerAd.fromJson).toList();
       if(mounted && request==adRequest){
         final now=DateTime.now();
@@ -1897,7 +1932,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(ads.isNotEmpty && query.trim().isEmpty)...[
         if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
           child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
-        AdBento(key:ValueKey(ads.map((a)=>'${a.id}:${a.placement}').join(',')),ads:ads,enabled:tab==0),
+        AdBento(ads:ads,enabled:tab==0),
         const SizedBox(height:12),
       ],
       locationPanel(),
