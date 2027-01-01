@@ -113,8 +113,10 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.17';
-const appReleaseBuild = 817;
+const appVersion = '8.18';
+const appReleaseBuild = 818;
+const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
+const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
 const adminWhatsApp = '9647700532376';
 // Public project settings for KHIDMATAK. RLS protects published records.
@@ -3170,8 +3172,7 @@ class _TechnicianProfileChangePageState extends State<TechnicianProfileChangePag
   }
 }
 
-// Optional distribution setting. Missing/empty rows or network errors must
-// never prevent users from sharing the application's description.
+// Share the permanent official landing page, independent of network state.
 class ShareAppCard extends StatefulWidget {
   const ShareAppCard({super.key});
   @override State<ShareAppCard> createState()=>_ShareAppCardState();
@@ -3179,20 +3180,6 @@ class ShareAppCard extends StatefulWidget {
 
 class _ShareAppCardState extends State<ShareAppCard> {
   bool _sharing=false;
-  Future<String?> _downloadLink() async {
-    if(!Directory.configured)return null;
-    try {
-      final rows=await Directory.getRows('khidmatak_app_distribution',{
-        'select':'download_url','id':'eq.1','limit':'1',
-      }).timeout(const Duration(seconds:4));
-      if(rows.isEmpty)return null;
-      final raw=rows.first['download_url'];
-      if(raw is! String || raw.trim().isEmpty)return null;
-      final uri=Uri.tryParse(raw.trim());
-      if(uri==null||uri.scheme!='https'||uri.host.isEmpty||uri.userInfo.isNotEmpty)return null;
-      return uri.toString();
-    }catch(_){return null;}
-  }
   Future<void> _share(BuildContext context) async {
     if(_sharing)return;
     final render=context.findRenderObject();
@@ -3200,11 +3187,10 @@ class _ShareAppCardState extends State<ShareAppCard> {
         ?render.localToGlobal(Offset.zero)&render.size:null;
     setState(()=>_sharing=true);
     try{
-      final link=await _downloadLink();
       if(!mounted)return;
       const description='KHIDMATAK | خدماتك\n'
           'كل الخدمات المنزلية في مكان واحد. اختر الفني المناسب حسب اختصاصه ومنطقته، وتواصل معه مباشرة.';
-      final message=link==null?description:'$description\n\nتحميل التطبيق:\n$link';
+      final message='$description\n\nتحميل التطبيق:\n$officialSiteUrl';
       await Share.share(message,subject:'KHIDMATAK | خدماتك',sharePositionOrigin:origin);
     }catch(_){
       if(mounted)ScaffoldMessenger.of(this.context).showSnackBar(
@@ -3227,7 +3213,7 @@ class _ShareAppCardState extends State<ShareAppCard> {
           color:accentWash(context),borderRadius:BorderRadius.circular(13),
         ),child:Icon(Icons.share_outlined,color:accentColor(context),size:25)),
         title:Text('شارك تطبيق خدماتك',style:Theme.of(context).textTheme.titleMedium),
-        subtitle:Text('مشاركة نبذة التطبيق ورابطه عند توفره',
+        subtitle:Text('مشاركة نبذة التطبيق ورابط التحميل الرسمي',
           style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
         trailing:_sharing
           ?const SizedBox(width:20,height:20,child:CircularProgressIndicator(strokeWidth:2))
@@ -3294,6 +3280,19 @@ class PolicyPage extends StatelessWidget {
   final bool privacy;
   const PolicyPage({super.key,required this.privacy});
 
+  Future<void> openPrivacyWebsite(BuildContext context) async{
+    try{
+      if(await launchUrl(Uri.parse(officialPrivacyUrl),mode:LaunchMode.externalApplication))return;
+    }catch(_){}
+    if(!context.mounted)return;
+    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+      content:const Text('تعذر فتح صفحة الخصوصية على الإنترنت.'),
+      action:SnackBarAction(label:'نسخ الرابط',onPressed:(){
+        Clipboard.setData(const ClipboardData(text:officialPrivacyUrl));
+      }),
+    ));
+  }
+
   Future<void> contactPrivacy(BuildContext context) async{
     final link=Uri.https('wa.me','/$adminWhatsApp',{
       'text':'السلام عليكم، لدي استفسار أو طلب متعلق بالخصوصية في تطبيق KHIDMATAK.\nتفاصيل الطلب: ',
@@ -3331,6 +3330,11 @@ class PolicyPage extends StatelessWidget {
           ),
           const SizedBox(height:12),
         ],
+        if(privacy)...[
+          OutlinedButton.icon(onPressed:()=>openPrivacyWebsite(context),
+            icon:const Icon(Icons.language),label:const Text('سياسة الخصوصية على الموقع الرسمي')),
+          const SizedBox(height:8),
+        ],
         if(privacy)FilledButton.icon(onPressed:()=>contactPrivacy(context),
           icon:const Icon(Icons.chat_outlined),label:const Text('التواصل بشأن الخصوصية')),
       ]),
@@ -3338,7 +3342,7 @@ class PolicyPage extends StatelessWidget {
   }
 }
 
-// The same public, read-only distribution row also supplies the share URL.
+// The public, read-only distribution row supplies the update download URL.
 // Only an explicitly newer build and valid HTTPS URL enable the notice.
 class AppUpdateInfo {
   final int build;
