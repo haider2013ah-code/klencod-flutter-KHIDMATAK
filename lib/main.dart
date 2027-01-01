@@ -29,7 +29,7 @@ const appFont='Tajawal';
 class DirectoryUi {
   static const double body=14,small=12,title=16,heading=20,
     serviceLabel=12.5,navLabel=11,icon=22,navIcon=24,
-    panelRadius=16,serviceRadius=20,controlHeight=46,gap=9,
+    panelRadius=16,serviceRadius=15,serviceIcon=36,controlHeight=46,gap=9,
     pageInset=16,contentWidth=720,navWidth=600;
   static int gridColumns(double width,double scaledLabel){
     if(width<230||(scaledLabel>16&&width<2*(scaledLabel*4.6+10)+gap))return 1;
@@ -39,8 +39,8 @@ class DirectoryUi {
     return 3;
   }
   static double gridHeight(bool home,double scaledLabel){
-    final base=home?104.0:97.0;
-    final required=(home?45.0+14:40.0+12)+6+2*scaledLabel*1.32+4;
+    final base=home?94.0:97.0;
+    final required=(home?serviceIcon+10:40.0+12)+(home?5:6)+2*scaledLabel*1.32+4;
     return required>base?required:base;
   }
 }
@@ -159,8 +159,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.33';
-const appReleaseBuild = 833;
+const appVersion = '8.34';
+const appReleaseBuild = 834;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -1648,25 +1648,147 @@ class TextPanel extends StatelessWidget{
 // database for existing versions and can be reassigned in administration.
 class AdBento extends StatelessWidget {
   final List<BannerAd> ads;
-  final bool enabled;
-  const AdBento({super.key,required this.ads,required this.enabled});
+  final bool enabled,cached;
+  final DateTime? refreshedAt;
+  const AdBento({super.key,required this.ads,required this.enabled,
+    this.cached=false,this.refreshedAt});
   @override Widget build(BuildContext context){
     final slides=ads.where((ad)=>ad.placement=='slider').take(adLimitPerPlacement).toList();
     if(slides.isEmpty)return const SizedBox.shrink();
     return LayoutBuilder(builder:(context,constraints){
       final w=constraints.maxWidth;
-      final wideHeight=(w/adWideRatio).clamp(100.0,180.0).toDouble();
-      return SizedBox(width:w,height:wideHeight+adFooterHeight,child:AdCarousel(
-        key:ValueKey('slider:${slides.map((a)=>a.id).join(',')}'),
-        ads:slides,enabled:enabled,placement:'slider'));
+      final decodeWidth=mediaDecodeWidth(context,w,min:192,max:1000);
+      // Reset verification only if the artwork set or decode size changes;
+      // routine parent rebuilds keep already verified images and their cache.
+      final signature=jsonEncode([decodeWidth,
+        for(final ad in slides)[ad.id,ad.imageUrl,ad.imageOnly]]);
+      return _ReadyAdStrip(key:ValueKey(signature),ads:slides,enabled:enabled,
+        cached:cached,refreshedAt:refreshedAt,decodeWidth:decodeWidth,
+        artworkHeight:(w/adWideRatio).clamp(100.0,180.0).toDouble());
     });
+  }
+}
+
+// Never reserve a banner or display its footer for pending or broken images.
+// A text-only promotion is still allowed when deliberately created without an
+// image; an invalid URL, failed image or missing image-only artwork is not.
+class _ReadyAdStrip extends StatefulWidget {
+  final List<BannerAd> ads;
+  final bool enabled,cached;
+  final DateTime? refreshedAt;
+  final int decodeWidth;
+  final double artworkHeight;
+  const _ReadyAdStrip({super.key,required this.ads,required this.enabled,
+    required this.cached,required this.refreshedAt,required this.decodeWidth,
+    required this.artworkHeight});
+  @override State<_ReadyAdStrip> createState()=>_ReadyAdStripState();
+}
+class _ReadyAdStripState extends State<_ReadyAdStrip> {
+  final Map<String,ImageProvider<Object>> _readyImages={};
+  final Set<VoidCallback> _cancelProbes={};
+  int _generation=0;
+  bool _loading=false;
+  bool _textOnly(BannerAd ad)=>!ad.imageOnly&&(ad.imageUrl??'').trim().isEmpty&&
+    (ad.title.trim().isNotEmpty||ad.subtitle.trim().isNotEmpty);
+  @override void initState(){super.initState();_schedule();}
+  @override void didUpdateWidget(covariant _ReadyAdStrip oldWidget){
+    super.didUpdateWidget(oldWidget);
+    if(!widget.enabled&&oldWidget.enabled)_cancel();
+    if(widget.enabled&&(!oldWidget.enabled||widget.refreshedAt!=oldWidget.refreshedAt))_schedule();
+  }
+  void _schedule(){
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&widget.enabled)unawaited(_loadMissing());
+    });
+  }
+  void _cancel(){
+    _generation++;
+    _loading=false;
+    for(final cancel in List<VoidCallback>.of(_cancelProbes))cancel();
+    _cancelProbes.clear();
+  }
+  @override void dispose(){_cancel();super.dispose();}
+  Future<bool> _probe(ImageProvider<Object> provider,ImageConfiguration configuration){
+    final stream=provider.resolve(configuration);
+    final done=Completer<bool>();
+    late final ImageStreamListener listener;
+    late final VoidCallback cancel;
+    Timer? timeout;
+    void finish(bool ready){
+      if(done.isCompleted)return;
+      done.complete(ready);
+      timeout?.cancel();
+      stream.removeListener(listener);
+      _cancelProbes.remove(cancel);
+    }
+    cancel=()=>finish(false);
+    listener=ImageStreamListener((info,_){
+      // The decoded result is retained in Flutter's bounded image cache.
+      info.dispose();
+      finish(true);
+    },onError:(Object error,StackTrace? stackTrace)=>finish(false));
+    _cancelProbes.add(cancel);
+    timeout=Timer(const Duration(seconds:10),cancel);
+    try{stream.addListener(listener);}catch(_){finish(false);}
+    return done.future;
+  }
+  Future<void> _loadMissing() async{
+    if(_loading||!widget.enabled||!mounted)return;
+    _loading=true;
+    final generation=_generation;
+    final configuration=createLocalImageConfiguration(context);
+    final pending=widget.ads.where((ad)=>ad.image!=null&&!_readyImages.containsKey(ad.id)).toList();
+    var next=0;
+    // At most two artwork probes run at once. The service directory remains
+    // interactive and the first verified banner can appear immediately.
+    Future<void> worker() async{
+      while(mounted&&widget.enabled&&generation==_generation&&next<pending.length){
+        final ad=pending[next++];
+        try{
+          final provider=ResizeImage.resizeIfNeeded(widget.decodeWidth,null,
+            CachedNetworkImageProvider(ad.image!.toString()));
+          final ready=await _probe(provider,configuration);
+          if(!mounted||generation!=_generation||!widget.enabled)return;
+          if(ready)setState(()=>_readyImages[ad.id]=provider);
+        }catch(_){
+          // This artwork stays hidden. A later successful metadata refresh
+          // or returning to Home will give missing images another chance.
+        }
+      }
+    }
+    try{await Future.wait([worker(),worker()]);}
+    finally{if(generation==_generation)_loading=false;}
+  }
+  void _artworkFailed(String id,ImageProvider<Object> provider){
+    // If an evicted image later fails to resolve, remove it from rotation.
+    // Avoid setState from inside Image.errorBuilder's build phase.
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(mounted&&identical(_readyImages[id],provider))setState(()=>_readyImages.remove(id));
+    });
+  }
+  @override Widget build(BuildContext context){
+    final slides=widget.ads.where((ad)=>_readyImages.containsKey(ad.id)||_textOnly(ad)).toList();
+    if(slides.isEmpty)return const SizedBox.shrink();
+    return Column(mainAxisSize:MainAxisSize.min,children:[
+      if(widget.cached)Padding(padding:const EdgeInsets.only(bottom:4),
+        child:Align(alignment:AlignmentDirectional.centerStart,
+          child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))))),
+      SizedBox(width:double.infinity,height:widget.artworkHeight+adFooterHeight,child:AdCarousel(
+        key:ValueKey('slider:${slides.map((ad)=>ad.id).join(',')}'),
+        ads:slides,enabled:widget.enabled,placement:'slider',
+        readyImages:Map<String,ImageProvider<Object>>.of(_readyImages),onArtworkFailed:_artworkFailed)),
+      const SizedBox(height:8),
+    ]);
   }
 }
 class AdCarousel extends StatefulWidget {
   final List<BannerAd> ads;
   final bool enabled;
   final String placement;
-  const AdCarousel({super.key,required this.ads,required this.enabled,this.placement='slider'});
+  final Map<String,ImageProvider<Object>> readyImages;
+  final void Function(String,ImageProvider<Object>) onArtworkFailed;
+  const AdCarousel({super.key,required this.ads,required this.enabled,this.placement='slider',
+    required this.readyImages,required this.onArtworkFailed});
   bool get main=>placement=='slider';
   bool get golden=>placement=='top';
   Duration get interval=>Duration(seconds:placement=='top'?6:placement=='bottom'?7:5);
@@ -1789,6 +1911,8 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
       ]),
     ));
   }
+  Widget tile(BannerAd ad)=>AdTile(ad:ad,golden:widget.golden,isSlider:widget.main,
+    artwork:widget.readyImages[ad.id],onArtworkFailed:widget.onArtworkFailed);
   @override Widget build(BuildContext context){
     if(widget.ads.isEmpty)return const SizedBox.shrink();
     final many=widget.ads.length>1;
@@ -1801,11 +1925,10 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
           child:PageView.builder(
             controller:controller,physics:const PageScrollPhysics(),
             onPageChanged:(i){resetImpression();setState(()=>current=i%widget.ads.length);},
-            itemBuilder:(context,i)=>AdTile(ad:widget.ads[i%widget.ads.length],
-              golden:widget.golden,isSlider:widget.main),
+            itemBuilder:(context,i)=>tile(widget.ads[i%widget.ads.length]),
           ),
         )
-        :AdTile(ad:widget.ads.first,golden:widget.golden,isSlider:widget.main))),
+        :tile(widget.ads.first))),
       footer(context,many),
     ]);
   }
@@ -1813,7 +1936,10 @@ class _AdCarouselState extends State<AdCarousel> with WidgetsBindingObserver {
 class AdTile extends StatelessWidget {
   final BannerAd ad;
   final bool golden,isSlider;
-  const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false});
+  final ImageProvider<Object>? artwork;
+  final void Function(String,ImageProvider<Object>) onArtworkFailed;
+  const AdTile({super.key,required this.ad,this.golden=false,this.isSlider=false,
+    required this.artwork,required this.onArtworkFailed});
   Future<void> open(BuildContext context) async{
     final target=ad.target;if(target==null)return;
     AppAnalytics.record('ad_click',ad.id,immediate:true);
@@ -1854,7 +1980,7 @@ class AdTile extends StatelessWidget {
     });
   }
   @override Widget build(BuildContext context){
-    final image=ad.image;
+    final image=artwork;
     final target=ad.target;
     final pictureOnly=ad.imageOnly&&image!=null;
     final dark=isNight(context);
@@ -1881,18 +2007,18 @@ class AdTile extends StatelessWidget {
         child:InkWell(onTap:target==null?null:()=>open(context),child:Stack(fit:StackFit.expand,children:[
           background,
           if(image!=null)
-            LayoutBuilder(builder:(context,box)=>CachedNetworkImage(
-              imageUrl:image.toString(),fit:pictureOnly?BoxFit.contain:BoxFit.cover,alignment:Alignment.center,
-              memCacheWidth:mediaDecodeWidth(context,box.maxWidth,min:192,max:1000),
-              imageBuilder:pictureOnly&&isSlider?(context,provider)=>Stack(fit:StackFit.expand,children:[
+            if(pictureOnly&&isSlider)
+              Stack(fit:StackFit.expand,children:[
                 ImageFiltered(imageFilter:ImageFilter.blur(sigmaX:13,sigmaY:13),
-                  child:Image(image:provider,fit:BoxFit.cover,filterQuality:FilterQuality.low)),
+                  child:Image(image:image,fit:BoxFit.cover,filterQuality:FilterQuality.low,
+                    errorBuilder:(_,__,___){onArtworkFailed(ad.id,image);return background;})),
                 ColoredBox(color:fillColor.withOpacity(.48)),
-                Image(image:provider,fit:BoxFit.contain,filterQuality:FilterQuality.medium),
-              ]):null,
-              placeholder:(_,__)=>background,
-              fadeInDuration:MediaQuery.of(context).disableAnimations?Duration.zero:const Duration(milliseconds:150),
-              errorWidget:(_,__,___)=>Stack(fit:StackFit.expand,children:[background,if(pictureOnly)label(context,withPhoto:false)]))),
+                Image(image:image,fit:BoxFit.contain,filterQuality:FilterQuality.medium,
+                  errorBuilder:(_,__,___){onArtworkFailed(ad.id,image);return background;}),
+              ])
+            else Image(image:image,fit:pictureOnly?BoxFit.contain:BoxFit.cover,
+              alignment:Alignment.center,filterQuality:FilterQuality.medium,
+              errorBuilder:(_,__,___){onArtworkFailed(ad.id,image);return background;}),
           if(!pictureOnly)...[
             if(image!=null)DecoratedBox(decoration:BoxDecoration(gradient:LinearGradient(
               begin:isSlider?Alignment.bottomCenter:Alignment.topCenter,
@@ -2371,17 +2497,18 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               ?const [Color(0xFF212725),Color(0xFF171B1B)]
               :const [Color(0xFFFFFFFF),Color(0xFFFAF7EF)]),
           borderRadius:BorderRadius.circular(16),border:Border.all(
-              color:dark?gold.withOpacity(.24):borderColor(context))),
-        padding:const EdgeInsets.symmetric(vertical:8,horizontal:12),
+              color:dark?const Color(0xFF3B3D34):borderColor(context))),
+        constraints:const BoxConstraints(minHeight:48),
+        padding:const EdgeInsets.symmetric(vertical:6,horizontal:11),
         child:Row(children:[
-          Container(width:36,height:36,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(11)),
-            child:Icon(Icons.location_on_outlined,color:primary,size:22)),
-          const SizedBox(width:10),
+          Container(width:34,height:34,decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(10)),
+            child:Icon(Icons.location_on_outlined,color:primary,size:21)),
+          const SizedBox(width:9),
           Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:11.5,fontWeight:FontWeight.w500)),
+            Text('منطقة الخدمة',style:TextStyle(color:subtleText(context),fontSize:10.5,height:1.25,fontWeight:FontWeight.w500)),
             const SizedBox(height:1),
             Text(regionLabel(area),maxLines:1,overflow:TextOverflow.ellipsis,
-              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:14.5,fontWeight:FontWeight.w700)),
+              style:TextStyle(color:Theme.of(context).colorScheme.onSurface,fontSize:14.5,height:1.3,fontWeight:FontWeight.w700)),
           ])),
           Icon(Icons.keyboard_arrow_down_rounded,color:primary,size:23),
         ]),
@@ -2393,29 +2520,29 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       ..sort((a,b){final rank=a.rank.compareTo(b.rank);return rank!=0?rank:a.id.compareTo(b.id);});
     return selected.take(11).toList();
   }
-  // Only the Home shortcuts use the gold-outline design. Search result
-  // categories and the full service directory retain their existing layouts.
+  // Approved Home design: compact cards with subtle edges and a gold
+  // icon on a softly tinted square. Other service lists stay unchanged.
   Widget _basicServiceTile({required String title,required IconData icon,
     required VoidCallback onTap,bool all=false}){
     final theme=Theme.of(context);
     final dark=isNight(context);
     final accent=accentColor(context);
     final fg=all?theme.colorScheme.onPrimary:theme.colorScheme.onSurface;
-    final outline=dark?gold.withOpacity(.40):const Color(0xFFCDBB8D);
-    final circleOutline=all?theme.colorScheme.onPrimary.withOpacity(.55):
-      dark?gold.withOpacity(.42):const Color(0xFFD7C8A4);
+    final outline=dark?const Color(0xFF3B3D34):const Color(0xFFE2DCCD);
+    final tileColor=dark?const Color(0xFF1C211F):theme.cardColor;
+    final iconFill=all?fg.withOpacity(.11):accentWash(context);
     return Material(
-      color:all?accent:theme.cardColor,
+      color:all?accent:tileColor,
       shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(DirectoryUi.serviceRadius),
         side:BorderSide(color:all?accent:outline)),
       clipBehavior:Clip.antiAlias,
       child:Tooltip(message:title,child:InkWell(onTap:onTap,child:Padding(
-        padding:const EdgeInsets.symmetric(horizontal:5,vertical:7),
+        padding:const EdgeInsets.symmetric(horizontal:5,vertical:5),
         child:Column(mainAxisAlignment:MainAxisAlignment.center,children:[
-          Container(width:45,height:45,decoration:BoxDecoration(
-            shape:BoxShape.circle,border:Border.all(color:circleOutline)),
-            child:Icon(icon,color:all?theme.colorScheme.onPrimary:accent,size:23)),
-          const SizedBox(height:6),
+          Container(width:DirectoryUi.serviceIcon,height:DirectoryUi.serviceIcon,
+            decoration:BoxDecoration(color:iconFill,borderRadius:BorderRadius.circular(10)),
+            child:Icon(icon,color:all?fg:accent,size:22)),
+          const SizedBox(height:5),
           Text(title,textAlign:TextAlign.center,maxLines:2,
             overflow:TextOverflow.ellipsis,
             style:TextStyle(color:fg,fontWeight:FontWeight.w700,fontSize:DirectoryUi.serviceLabel,height:1.28)),
@@ -2474,12 +2601,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           onDismiss:()=>setState(()=>_dismissedUpdateBuild=_availableUpdate?.build)),
         const SizedBox(height:12),
       ],
-      if(ads.any((ad)=>ad.placement=='slider') && terms.isEmpty)...[
-        if(_adsCached)Padding(padding:const EdgeInsets.only(bottom:6),
-          child:Text('إعلانات محفوظة',style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
-        AdBento(ads:ads,enabled:tab==0),
-        const SizedBox(height:8),
-      ],
+      if(ads.any((ad)=>ad.placement=='slider')&&terms.isEmpty)
+        AdBento(ads:ads,enabled:tab==0,cached:_adsCached,refreshedAt:_adsAt),
       locationPanel(),
       const SizedBox(height:9),
       TextField(controller:search,style:const TextStyle(fontSize:DirectoryUi.body),onChanged:(s)=>setState((){query=s;_homeVisible=20;}),
@@ -2487,9 +2610,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           contentPadding:const EdgeInsets.symmetric(horizontal:14,vertical:11),
           prefixIconConstraints:const BoxConstraints(minWidth:46,minHeight:44),prefixIcon:Icon(Icons.search_rounded,color:subtleText(context)),
           suffixIcon:query.isEmpty?null:IconButton(onPressed:(){search.clear();setState((){query='';_homeVisible=20;});},icon:const Icon(Icons.close)))),
-      const SizedBox(height:15),
+      const SizedBox(height:12),
       if(terms.isEmpty)...[
-        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:9),categoriesGrid(homeCategories,showAll:true),
+        const SectionLabel('الخدمات الأساسية'),const SizedBox(height:8),categoriesGrid(homeCategories,showAll:true),
       ]else...[
         const SectionLabel('نتائج البحث'),const SizedBox(height:12),
         if(matchingCategories.isNotEmpty)...[categoriesGrid(matchingCategories),const SizedBox(height:16)],
