@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.27';
-const appReleaseBuild = 827;
+const appVersion = '8.28';
+const appReleaseBuild = 828;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -3835,6 +3835,61 @@ class _CategoryPageState extends State<CategoryPage>{
         AppAnalytics.record('category_view',widget.category.id);
     });
   }
+  Widget _compactFilters(BuildContext context){
+    final theme=Theme.of(context);
+    return LayoutBuilder(builder:(context,box){
+      final searchField=TextField(
+        controller:_searchController,textInputAction:TextInputAction.search,
+        style:theme.textTheme.bodyMedium?.copyWith(fontSize:14,height:1.3),
+        onChanged:(s)=>setState((){query=s;_visible=20;}),
+        decoration:InputDecoration(
+          hintText:'ابحث عن فني',
+          prefixIcon:Icon(Icons.search_rounded,color:subtleText(context),size:20),
+          prefixIconConstraints:const BoxConstraints(minWidth:36,minHeight:48),
+          suffixIconConstraints:const BoxConstraints(minWidth:36,minHeight:48),
+          contentPadding:const EdgeInsets.symmetric(horizontal:9,vertical:12),
+          suffixIcon:query.isEmpty?null:IconButton(
+            tooltip:'مسح البحث',onPressed:_clearSearch,
+            padding:EdgeInsets.zero,icon:const Icon(Icons.close_rounded,size:19)),
+        ),
+      );
+      final region=PopupMenuButton<String>(
+        tooltip:'اختيار المنطقة',
+        initialValue:area,
+        onSelected:(value){
+          FocusManager.instance.primaryFocus?.unfocus();
+          _changeArea(value);
+        },
+        itemBuilder:(_)=>regionOptions.map((value)=>PopupMenuItem<String>(
+          value:value,child:Text(value),
+        )).toList(),
+        shape:RoundedRectangleBorder(borderRadius:BorderRadius.circular(14)),
+        child:Container(
+          constraints:const BoxConstraints(minHeight:48),
+          padding:const EdgeInsets.symmetric(horizontal:9,vertical:9),
+          decoration:panelDecoration(context,radius:15),
+          child:Row(children:[
+            Expanded(child:Text(area,
+              style:theme.textTheme.bodyMedium?.copyWith(fontSize:13,fontWeight:FontWeight.w700),
+              maxLines:1,overflow:TextOverflow.ellipsis)),
+            const SizedBox(width:3),
+            Icon(Icons.keyboard_arrow_down_rounded,color:accentColor(context),size:19),
+          ]),
+        ),
+      );
+      // Keep the search on the right, and the region selector on the left.
+      // Stack the inputs when accessibility text or the screen is too narrow.
+      if(box.maxWidth<290||MediaQuery.textScalerOf(context).scale(14)>18){
+        return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+          searchField,const SizedBox(height:8),region,
+        ]);
+      }
+      return Row(crossAxisAlignment:CrossAxisAlignment.center,children:[
+        Expanded(flex:3,child:searchField),const SizedBox(width:8),
+        Expanded(flex:2,child:region),
+      ]);
+    });
+  }
   @override Widget build(BuildContext context)=>ValueListenableBuilder<DirectorySnapshot?>(
     valueListenable:widget.directory,builder:(context,snapshot,_){
     final index=snapshot?.index;
@@ -3854,35 +3909,9 @@ class _CategoryPageState extends State<CategoryPage>{
       itemBuilder:(context,index){
         if(index==0)return Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
           CachedDirectoryNotice(snapshot:snapshot),
-          if(category.description.trim().isNotEmpty)...[
-            Container(padding:const EdgeInsets.all(10),decoration:panelDecoration(context,radius:15),child:Row(children:[
-              ServiceMark(code:category.icon,size:40),const SizedBox(width:10),
-              Expanded(child:Text(category.description.trim(),
-                style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context),fontWeight:FontWeight.w600))),
-            ])),
-            const SizedBox(height:9),
-          ],
-          DropdownButtonFormField<String>(
-            key:ValueKey(area),value:area,isExpanded:true,
-            style:Theme.of(context).textTheme.bodyMedium,
-            items:regionOptions.map((s)=>DropdownMenuItem(value:s,
-              child:Text(s,maxLines:1,overflow:TextOverflow.ellipsis))).toList(),
-            decoration:const InputDecoration(labelText:'المنطقة • شمال البصرة',isDense:true,
-              prefixIcon:Icon(Icons.location_on_outlined),
-              contentPadding:EdgeInsets.symmetric(horizontal:12,vertical:10)),
-            onChanged:_changeArea,
-          ),
-          const SizedBox(height:8),
-          TextField(controller:_searchController,
-            textInputAction:TextInputAction.search,
-            onChanged:(s)=>setState((){query=s;_visible=20;}),
-            decoration:InputDecoration(prefixIcon:const Icon(Icons.search_rounded),
-              hintText:'ابحث عن فني',
-              contentPadding:const EdgeInsets.symmetric(horizontal:12,vertical:10),
-              suffixIcon:query.isEmpty?null:IconButton(tooltip:'مسح البحث',
-                onPressed:_clearSearch,icon:const Icon(Icons.close_rounded)))),
-          const SizedBox(height:14),
-          SectionLabel('الفنيون',trailing:Container(
+          _compactFilters(context),
+          const SizedBox(height:15),
+          SectionLabel('الفنيين',trailing:Container(
             padding:const EdgeInsets.symmetric(horizontal:10,vertical:4),
             decoration:BoxDecoration(color:accentWash(context),borderRadius:BorderRadius.circular(9)),
             child:Text('${results.length} فني',style:TextStyle(color:accentColor(context),
@@ -3901,7 +3930,7 @@ class _CategoryPageState extends State<CategoryPage>{
         ]);
         if(index>count)return OutlinedButton(onPressed:()=>setState(()=>_visible+=20),child:const Text('عرض المزيد'));
         final t=results[index-1];
-        return TechnicianCard(key:ValueKey(t.id),tech:t,category:category.name,
+        return TechnicianCard(key:ValueKey(t.id),tech:t,category:category.name,showCategory:false,
           saved:widget.favorites.contains(t.id),
           onFavorite:(){widget.onFavorite(t.id);setState((){});},
           onDetail:() async {
@@ -4033,32 +4062,38 @@ class TechnicianContactActions extends StatelessWidget {
 class TechnicianCard extends StatelessWidget {
   final Technician tech;
   final String category;
-  final bool saved;
+  final bool saved,showCategory;
   final VoidCallback onFavorite,onDetail;
-  const TechnicianCard({super.key,required this.tech,required this.category,required this.saved,required this.onFavorite,required this.onDetail});
+  const TechnicianCard({super.key,required this.tech,required this.category,required this.saved,required this.onFavorite,required this.onDetail,this.showCategory=true});
   @override Widget build(BuildContext context){
     final theme=Theme.of(context);
     final description=tech.description.trim();
-    final location=[tech.province,tech.area].where((s)=>s.trim().isNotEmpty).join(' • ');
+    final location=showCategory
+      ?[tech.province,tech.area].where((s)=>s.trim().isNotEmpty).join(' • ')
+      :(northBasraArea(tech.area)??(tech.area.trim().isEmpty?tech.province:tech.area));
+    void openDetail(){
+      FocusManager.instance.primaryFocus?.unfocus();
+      onDetail();
+    }
     return Container(
       margin:const EdgeInsets.only(bottom:10),padding:const EdgeInsets.all(11),
       decoration:panelDecoration(context,radius:17).copyWith(
         border:Border.all(color:tech.featured?accentColor(context).withOpacity(.65):borderColor(context),
           width:tech.featured?1.3:1)),
       child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
-        Row(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Row(crossAxisAlignment:showCategory?CrossAxisAlignment.start:CrossAxisAlignment.center,children:[
           Expanded(child:Material(color:Colors.transparent,borderRadius:BorderRadius.circular(12),
-            clipBehavior:Clip.antiAlias,child:InkWell(onTap:(){
-              FocusManager.instance.primaryFocus?.unfocus();onDetail();
-            },child:Padding(padding:const EdgeInsets.symmetric(vertical:2),child:Row(
+            clipBehavior:Clip.antiAlias,child:InkWell(onTap:openDetail,child:Padding(padding:const EdgeInsets.symmetric(vertical:2),child:Row(
                 crossAxisAlignment:CrossAxisAlignment.center,children:[
-                  Avatar(tech:tech,size:54),const SizedBox(width:9),
+                  Avatar(tech:tech,size:showCategory?54:58),const SizedBox(width:9),
                   Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
                     Text(tech.name,style:theme.textTheme.titleMedium?.copyWith(
                       fontWeight:FontWeight.w700,fontSize:16),maxLines:2,overflow:TextOverflow.ellipsis),
-                    const SizedBox(height:2),
-                    Text(category,style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w600),
-                      maxLines:2,overflow:TextOverflow.ellipsis),
+                    if(showCategory)...[
+                      const SizedBox(height:2),
+                      Text(category,style:TextStyle(color:accentColor(context),fontSize:12,fontWeight:FontWeight.w600),
+                        maxLines:2,overflow:TextOverflow.ellipsis),
+                    ],
                     if(location.isNotEmpty)...[
                       const SizedBox(height:3),
                       Row(children:[
@@ -4069,26 +4104,43 @@ class TechnicianCard extends StatelessWidget {
                       ]),
                     ],
                     if(tech.featured)...[const SizedBox(height:4),const FeaturedTechnicianBadge()],
-                    const SizedBox(height:4),
-                    Row(children:[
-                      Flexible(child:Text('عرض التفاصيل',style:theme.textTheme.bodySmall?.copyWith(
-                        color:accentColor(context),fontWeight:FontWeight.w700))),
-                      Icon(Icons.chevron_left_rounded,size:17,color:accentColor(context)),
-                    ]),
+                    if(showCategory)...[
+                      const SizedBox(height:4),
+                      Row(children:[
+                        Flexible(child:Text('عرض التفاصيل',style:theme.textTheme.bodySmall?.copyWith(
+                          color:accentColor(context),fontWeight:FontWeight.w700))),
+                        Icon(Icons.chevron_left_rounded,size:17,color:accentColor(context)),
+                      ]),
+                    ],
                   ])),
                 ],
               ))))),
           const SizedBox(width:4),
-          Material(color:theme.scaffoldBackgroundColor,shape:const CircleBorder(),
+          Material(color:showCategory?theme.scaffoldBackgroundColor:Colors.transparent,shape:const CircleBorder(),
             child:IconButton(tooltip:saved?'إزالة من المفضلة':'حفظ في المفضلة',onPressed:onFavorite,
               icon:Icon(saved?Icons.favorite_rounded:Icons.favorite_border_rounded,
                 size:22,color:saved?const Color(0xFFBF605A):subtleText(context)))),
         ]),
         if(description.isNotEmpty)...[
           const SizedBox(height:7),
-          Text(description,maxLines:2,overflow:TextOverflow.ellipsis,
+          Text(description,maxLines:showCategory?2:1,overflow:TextOverflow.ellipsis,
             style:theme.textTheme.bodySmall?.copyWith(color:subtleText(context))),
         ],
+        if(!showCategory)Align(
+          alignment:AlignmentDirectional.centerStart,
+          child:TextButton(
+            onPressed:openDetail,
+            style:TextButton.styleFrom(
+              foregroundColor:accentColor(context),minimumSize:const Size(0,36),
+              padding:const EdgeInsets.symmetric(horizontal:0,vertical:5),
+              tapTargetSize:MaterialTapTargetSize.shrinkWrap),
+            child:Row(mainAxisSize:MainAxisSize.min,children:[
+              Flexible(child:Text('عرض الملف والأعمال',style:theme.textTheme.bodySmall?.copyWith(
+                color:accentColor(context),fontWeight:FontWeight.w700))),
+              Icon(Icons.chevron_left_rounded,size:17,color:accentColor(context)),
+            ]),
+          ),
+        ),
         if(tech.demo)Padding(padding:const EdgeInsets.only(top:4),child:Text('بيانات تجريبية',style:theme.textTheme.labelSmall)),
         const SizedBox(height:8),Divider(height:1,color:borderColor(context)),const SizedBox(height:8),
         TechnicianContactActions(tech:tech),
