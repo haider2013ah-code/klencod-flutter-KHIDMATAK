@@ -128,8 +128,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.29';
-const appReleaseBuild = 829;
+const appVersion = '8.30';
+const appReleaseBuild = 830;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -1871,6 +1871,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   AppUpdateInfo? _availableUpdate;
   int? _dismissedUpdateBuild;
   bool _checkingUpdate=false;
+  final ValueNotifier<UpdateCheckState> _updateCheckState=ValueNotifier(const UpdateCheckState());
   final ValueNotifier<NoticeInbox> _noticeInbox=ValueNotifier(const NoticeInbox());
   bool _loadingNotices=false;
   bool _maintenanceMode=false;
@@ -1947,6 +1948,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override void dispose(){
     _statusTimer?.cancel();
     _noticeInbox.dispose();
+    _updateCheckState.dispose();
     _directory.dispose();
     WidgetsBinding.instance.removeObserver(this);
     search.dispose();
@@ -2167,15 +2169,28 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       }
     }
   }
-  Future<void> checkForUpdate({bool manual=false,bool maintenanceRetry=false}) async{
+  void openUpdatesPage(){
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder:(_)=>AppUpdatesPage(
+        state:_updateCheckState,
+        onCheck:()=>checkForUpdate(manual:true,showFeedback:false),
+        onDownload:openAvailableUpdate,
+      )));
+    // Opening the page immediately checks, or joins the existing background
+    // check without issuing a second network request.
+    unawaited(checkForUpdate(manual:true,showFeedback:false));
+  }
+  Future<void> checkForUpdate({bool manual=false,bool maintenanceRetry=false,bool showFeedback=true}) async{
     if(_checkingUpdate||!mounted)return;
     if(!Directory.configured){
       if(!_serviceStatusKnown)setState(()=>_serviceStatusKnown=true);
-      if(manual)ScaffoldMessenger.of(context).showSnackBar(
+      _updateCheckState.value=const UpdateCheckState(error:'التحقق غير متاح في النسخة غير المتصلة بالخادم.');
+      if(manual&&showFeedback)ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content:Text('التحقق غير متاح في النسخة غير المتصلة بالخادم.')));
       return;
     }
     setState(()=>_checkingUpdate=true);
+    _updateCheckState.value=const UpdateCheckState(checking:true);
     try{
       final info=await AppUpdateInfo.fetch();
       if(!mounted)return;
@@ -2194,7 +2209,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if(enteringMaintenance)Navigator.of(context).popUntil((route)=>route.isFirst);
       unawaited(_cache.write('maintenance',{'enabled':info.maintenanceMode,'message':info.maintenanceMessage},DateTime.now()));
       if(leavingMaintenance&&!_refreshingDirectory)unawaited(load());
-      if(manual){
+      _updateCheckState.value=info.buildKnown
+        ?UpdateCheckState(info:info)
+        :const UpdateCheckState(error:'لم يتم ضبط رقم الإصدار المنشور في الخادم بعد.');
+      if(manual&&showFeedback){
         if(newer&&info.download!=null){
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content:Text('يتوفر تحديث جديد: ${info.version}'),
@@ -2202,14 +2220,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           ));
         }else{
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:Text(newer?'يوجد إصدار أحدث لكن رابط التحميل لم يُضف بعد.'
-                :'لا يوجد تحديث متاح حالياً.'),
+            content:Text(!info.buildKnown?'لم يتم ضبط رقم الإصدار المنشور في الخادم بعد.':
+                newer?'يوجد إصدار أحدث لكن رابط التحميل لم يُضف بعد.':'لا يوجد تحديث متاح حالياً.'),
           ));
         }
       }
     }catch(_){
       if(!mounted)return;
-      if(manual||maintenanceRetry)ScaffoldMessenger.of(context).showSnackBar(
+      _updateCheckState.value=const UpdateCheckState(error:'تحقق من اتصال الإنترنت وحاول مرة أخرى.');
+      if((manual&&showFeedback)||maintenanceRetry)ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(content:Text(maintenanceRetry?'تعذر التحقق من حالة الصيانة. حاول لاحقاً.'
             :'تعذر التحقق من التحديثات. حاول لاحقاً.')));
     }finally{
@@ -2552,10 +2571,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       const SizedBox(height:14),
       SettingsSection(title:'عام',children:[
         SettingsRow(icon:Icons.system_update_alt_rounded,
-          title:_availableUpdate==null?'التحقق من التحديثات':'يتوفر تحديث للتطبيق',
+          title:'التحقق من التحديثات',
           subtitle:_availableUpdate==null?null:'الإصدار الجديد ${_availableUpdate!.version}',
-          trailing:_checkingUpdate?const SettingsProgress():null,
-          onTap:_checkingUpdate?null:()=>checkForUpdate(manual:true)),
+          onTap:openUpdatesPage),
         SettingsRow(icon:Icons.privacy_tip_outlined,title:'الخصوصية والتشخيص',
           onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
             builder:(_)=>const PrivacySettingsPage()))),
@@ -2571,11 +2589,6 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           onTap:()=>Navigator.of(context).push(MaterialPageRoute<void>(
             builder:(_)=>const DeveloperProfilePage()))),
       ]),
-      const SizedBox(height:18),
-      const Center(child:BrandWordmark(fontSize:17)),
-      const SizedBox(height:3),
-      Center(child:Text('الإصدار $appVersion',
-        style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context)))),
     ],
   );
   @override Widget build(BuildContext context)=>Scaffold(
@@ -4389,10 +4402,10 @@ class AppUpdateInfo {
   final int build;
   final String version,message,maintenanceMessage;
   final Uri? download;
-  final bool maintenanceMode;
+  final bool maintenanceMode,buildKnown;
   const AppUpdateInfo({required this.build,required this.version,
     required this.message,required this.download,
-    this.maintenanceMode=false,this.maintenanceMessage=''});
+    this.maintenanceMode=false,this.maintenanceMessage='',this.buildKnown=true});
   static Future<AppUpdateInfo> fetch() async{
     // This single-row public configuration contains only customer-facing
     // settings. Selecting the row also supports the older 7.6 SQL schema.
@@ -4402,6 +4415,7 @@ class AppUpdateInfo {
     if(rows.isEmpty)throw Exception('Distribution settings unavailable');
     final row=rows.first;
     final build=int.tryParse(row['latest_build']?.toString()??'');
+    final buildKnown=build!=null&&build>0;
     final validBuild=build!=null&&build>=0?build:0;
     final rawVersion=(row['latest_version'] as String? ?? '').trim();
     final version=rawVersion.isEmpty?'${validBuild~/100}.${validBuild%100}':rawVersion;
@@ -4410,9 +4424,126 @@ class AppUpdateInfo {
     final valid=uri!=null&&uri.scheme=='https'&&uri.host.isNotEmpty&&uri.userInfo.isEmpty;
     final rawMessage=(row['update_message'] as String? ?? '').trim();
     return AppUpdateInfo(build:validBuild,version:version,
-      message:rawMessage,download:valid?uri:null,
+      message:rawMessage,download:valid?uri:null,buildKnown:buildKnown,
       maintenanceMode:row['maintenance_mode']==true,
       maintenanceMessage:(row['maintenance_message'] as String? ?? '').trim());
+  }
+}
+
+// One shared update state is used by automatic checks and the manual page.
+// A failed request or unconfigured release must never be shown as up to date.
+class UpdateCheckState {
+  final bool checking;
+  final AppUpdateInfo? info;
+  final String? error;
+  const UpdateCheckState({this.checking=false,this.info,this.error});
+}
+
+class AppUpdatesPage extends StatelessWidget {
+  final ValueNotifier<UpdateCheckState> state;
+  final VoidCallback onCheck,onDownload;
+  const AppUpdatesPage({super.key,required this.state,required this.onCheck,required this.onDownload});
+
+  Widget statusCard(BuildContext context,UpdateCheckState value){
+    final theme=Theme.of(context);
+    final info=value.info;
+    var color=accentColor(context);
+    var icon=Icons.system_update_alt_rounded;
+    String title,subtitle;
+    if(value.checking){
+      title='جارٍ التحقق من التحديثات…';
+      subtitle='يرجى الانتظار قليلاً.';
+    }else if(value.error!=null){
+      color=theme.colorScheme.error;icon=Icons.cloud_off_rounded;
+      title='تعذر التحقق من التحديثات';
+      subtitle=value.error!;
+    }else if(info==null){
+      title='التحقق من التحديثات';
+      subtitle='تحقق من توفر إصدار جديد للتطبيق.';
+    }else if(info.build>appReleaseBuild){
+      title='يتوفر تحديث جديد';
+      subtitle=info.download==null
+        ?'الإصدار ${info.version} • رابط التحميل غير متاح بعد.'
+        :'الإصدار ${info.version}';
+    }else{
+      color=isNight(context)?const Color(0xFF91D8B1):const Color(0xFF236844);
+      icon=Icons.check_circle_outline_rounded;
+      if(info.build==appReleaseBuild){
+        title='أنت تستخدم أحدث إصدار';
+        subtitle='لا توجد تحديثات جديدة متاحة.';
+      }else{
+        title='لا يوجد تحديث متاح';
+        subtitle='إصدارك أحدث من الإصدار المعلن في الخادم.';
+      }
+    }
+    return Container(
+      padding:const EdgeInsets.fromLTRB(17,21,17,20),
+      decoration:panelDecoration(context,radius:20),
+      child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+        Center(child:Container(width:70,height:70,
+          decoration:BoxDecoration(color:color.withOpacity(.13),shape:BoxShape.circle),
+          child:value.checking?Center(child:SizedBox(width:32,height:32,
+            child:CircularProgressIndicator(strokeWidth:2.6,color:color))):
+            Icon(icon,color:color,size:40))),
+        const SizedBox(height:12),
+        Text(title,textAlign:TextAlign.center,
+          style:theme.textTheme.titleLarge?.copyWith(color:color,fontSize:18)),
+        const SizedBox(height:6),
+        Text(subtitle,textAlign:TextAlign.center,
+          style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+        if(info!=null&&info.build>appReleaseBuild&&info.message.trim().isNotEmpty)...[
+          const SizedBox(height:12),Divider(height:1,color:borderColor(context)),
+          const SizedBox(height:12),
+          Text(info.message,textAlign:TextAlign.center,style:theme.textTheme.bodyMedium),
+        ],
+      ]),
+    );
+  }
+
+  @override Widget build(BuildContext context){
+    final theme=Theme.of(context);
+    return Scaffold(
+      appBar:AppBar(title:const Text('تحديثات التطبيق')),
+      body:SafeArea(top:false,child:ValueListenableBuilder<UpdateCheckState>(
+        valueListenable:state,builder:(context,value,_){
+          final info=value.info;
+          final canDownload=!value.checking&&value.error==null&&info!=null&&
+            info.buildKnown&&info.build>appReleaseBuild&&info.download!=null;
+          final checkLabel=value.checking?'جارٍ التحقق…':value.error!=null?
+            'إعادة المحاولة':'التحقق من التحديثات';
+          return ListView(padding:const EdgeInsets.fromLTRB(16,6,16,24),children:[
+            Container(
+              padding:const EdgeInsets.symmetric(horizontal:16,vertical:24),
+              decoration:panelDecoration(context,radius:21).copyWith(
+                border:Border.all(color:accentColor(context).withOpacity(.45))),
+              child:Column(crossAxisAlignment:CrossAxisAlignment.stretch,children:[
+                const Center(child:BrandMark(size:82)),
+                const SizedBox(height:16),
+                const Center(child:BrandWordmark(fontSize:28)),
+                const SizedBox(height:12),
+                Text('الإصدار الحالي',textAlign:TextAlign.center,
+                  style:theme.textTheme.bodyMedium?.copyWith(color:subtleText(context))),
+                const SizedBox(height:4),
+                Text(appVersion,textAlign:TextAlign.center,textDirection:TextDirection.ltr,
+                  style:theme.textTheme.headlineSmall?.copyWith(
+                    color:accentColor(context),fontSize:30,fontWeight:FontWeight.w700)),
+              ]),
+            ),
+            const SizedBox(height:14),
+            statusCard(context,value),
+            const SizedBox(height:16),
+            if(canDownload)...[
+              FilledButton.icon(onPressed:onDownload,
+                icon:const Icon(Icons.download_rounded),label:const Text('تحميل التحديث')),
+              const SizedBox(height:8),
+              OutlinedButton.icon(onPressed:onCheck,
+                icon:const Icon(Icons.refresh_rounded),label:const Text('التحقق من التحديثات')),
+            ]else FilledButton.icon(onPressed:value.checking?null:onCheck,
+              icon:const Icon(Icons.refresh_rounded),label:Text(checkLabel)),
+          ]);
+        },
+      )),
+    );
   }
 }
 
