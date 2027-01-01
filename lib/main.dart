@@ -113,8 +113,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.18';
-const appReleaseBuild = 818;
+const appVersion = '8.19';
+const appReleaseBuild = 819;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -340,10 +340,38 @@ class Directory {
   };
   static Uri endpoint(String table, [Map<String,String>? query]) =>
     Uri.parse('${apiUrl.replaceFirst(RegExp(r'/$'), '')}/rest/v1/$table').replace(queryParameters: query);
-  static Future<List<Map<String,dynamic>>> getRows(String table, Map<String,String> query) async {
+  // Close the request's client even after the response deadline. Retry only
+  // public directory reads, never mutations, authorization or rate limits.
+  static Future<http.Response> _read(Uri uri,Duration timeout) async{
+    final client=http.Client();
+    try{
+      return await client.get(uri,headers:headers).timeout(timeout);
+    }finally{
+      client.close();
+    }
+  }
+  static bool _temporaryNetworkError(Object e)=>
+    e is TimeoutException||e is http.ClientException;
+  static bool _temporaryServerError(int status)=>
+    status==502||status==503||status==504;
+
+  static Future<http.Response> _readRows(Uri uri,{required bool retryTransient}) async{
+    for(var attempt=0;;attempt++){
+      try{
+        final response=await _read(uri,Duration(seconds:retryTransient?25:30));
+        if(!retryTransient||attempt!=0||!_temporaryServerError(response.statusCode))return response;
+      }catch(e){
+        if(!retryTransient||attempt!=0||!_temporaryNetworkError(e))rethrow;
+      }
+      await Future<void>.delayed(const Duration(milliseconds:500));
+    }
+  }
+
+  static Future<List<Map<String,dynamic>>> getRows(String table, Map<String,String> query,
+      {bool retryTransient=false}) async {
     http.Response r;
     try {
-      r = await http.get(endpoint(table, query), headers: headers).timeout(const Duration(seconds: 30));
+      r = await _readRows(endpoint(table,query),retryTransient:retryTransient);
     } catch (e) {
       throw Exception('$table: ${e.toString().replaceAll(apiKey, "[API key]")}');
     }
@@ -372,10 +400,10 @@ class Directory {
     final result=<Map<String,dynamic>>[];
     final seen=<String>{};
     var offset=0;
-    final deadline=DateTime.now().add(const Duration(seconds:42));
+    final deadline=DateTime.now().add(const Duration(seconds:70));
     while(true){
       if(DateTime.now().isAfter(deadline))throw TimeoutException('Directory paging timed out');
-      final page=await getRows(table,{...query,'limit':'$pageSize','offset':'$offset'});
+      final page=await getRows(table,{...query,'limit':'$pageSize','offset':'$offset'},retryTransient:true);
       if(page.isEmpty)return result;
       if(result.length+page.length>maxRows)throw const FormatException('Directory exceeds supported snapshot size');
       for(final row in page){
@@ -389,9 +417,17 @@ class Directory {
     }
   }
   static Future<String?> revision() async{
-    final r=await http.get(endpoint('rpc/khidmatak_directory_revision'),headers:headers)
-      .timeout(const Duration(seconds:12));
+    // The revision is an optimization, not the directory itself. If its
+    // probe fails temporarily, fetch the actual public rows instead.
+    http.Response r;
+    try{
+      r=await _read(endpoint('rpc/khidmatak_directory_revision'),const Duration(seconds:8));
+    }catch(e){
+      if(_temporaryNetworkError(e))return null;
+      rethrow;
+    }
     if(r.statusCode==429||r.statusCode==420)throw const DirectoryRateLimited();
+    if(_temporaryServerError(r.statusCode))return null;
     if(r.statusCode!=200){
       // A project which has not installed V8.14 can still load the directory.
       try{
@@ -1784,8 +1820,12 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if(!mounted||_refreshingDirectory||(automatic&&!_retryDue))return;
     _refreshingDirectory=true;
     setState((){loading=_directory.value==null;error=null;});
-    if(!automatic||_adsFailed||!LocalDataCache.fresh(_adsAt,const Duration(minutes:10)))unawaited(loadAds());
-    if(!automatic||_noticeInbox.value.failed||!LocalDataCache.fresh(_noticesAt,const Duration(minutes:2)))unawaited(loadNotices());
+    final coldStart=_directory.value==null;
+    final refreshAds=!automatic||_adsFailed||!LocalDataCache.fresh(_adsAt,const Duration(minutes:10));
+    final refreshNotices=!automatic||_noticeInbox.value.failed||!LocalDataCache.fresh(_noticesAt,const Duration(minutes:2));
+    // Prioritize directory data on a fresh install or when the cache is absent.
+    if(!coldStart&&refreshAds)unawaited(loadAds());
+    if(!coldStart&&refreshNotices)unawaited(loadNotices());
     unawaited(checkForUpdate());
     try{
       if(demo){
@@ -1811,13 +1851,14 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
         unawaited(AppHealth.flush());
         return;
       }
-      // Read bounded pages, then verify the revision again. Never commit a
-      // mixed snapshot if changes occurred mid-fetch; retry on the next sync.
+      // A known changed revision invalidates this snapshot. When its optional
+      // probe is temporarily unavailable, retain a usable unversioned snapshot
+      // so the next refresh will read and verify the actual rows again.
       final results=await Future.wait([
         Directory.categoryRows(),Directory.technicianRows(),
-      ],eagerError:true).timeout(const Duration(seconds:45));
+      ],eagerError:true).timeout(const Duration(seconds:75));
       final after=before==null?null:await Directory.revision();
-      if(before!=null&&before!=after)throw const FormatException('Directory changed during sync');
+      if(before!=null&&after!=null&&before!=after)throw const FormatException('Directory changed during sync');
       final c=results[0].map(ServiceCategory.fromJson).toList();
       final t=_orderedTechnicians(results[1]);
       if(!mounted)return;
@@ -1846,7 +1887,13 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       });
     }finally{
       _refreshingDirectory=false;
-      if(mounted)setState((){loading=false;});
+      if(mounted){
+        setState(()=>loading=false);
+        if(coldStart&&_directory.value!=null&&!demo){
+          if(refreshAds)unawaited(loadAds());
+          if(refreshNotices)unawaited(loadNotices());
+        }
+      }
     }
   }
   Future<void> checkForUpdate({bool manual=false,bool maintenanceRetry=false}) async{
