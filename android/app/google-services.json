@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "119884327396",
+    "project_id": "khidmatak-40d46",
+    "storage_bucket": "khidmatak-40d46.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:119884327396:android:76cd98fe20c66d44cbfff1",
+        "android_client_info": {
+          "package_name": "com.hayder.khidmatak"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBJk2cTCsiq2LTkfvz5zJkoYGql9gMaKTA"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

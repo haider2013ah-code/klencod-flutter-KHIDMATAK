@@ -15,6 +15,8 @@ import 'package:http/http.dart' as http;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:image_picker/image_picker.dart';
 import 'package:image/image.dart' as img;
+import 'package:firebase_core/firebase_core.dart';
+import 'package:firebase_messaging/firebase_messaging.dart';
 
 const gold = Color(0xFFD7B978);
 const ink = Color(0xFF171B1B);
@@ -169,8 +171,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.37';
-const appReleaseBuild = 837;
+const appVersion = '8.38';
+const appReleaseBuild = 838;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2097,6 +2099,20 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _checkingUpdate=false;
   final ValueNotifier<UpdateCheckState> _updateCheckState=ValueNotifier(const UpdateCheckState());
   final ValueNotifier<NoticeInbox> _noticeInbox=ValueNotifier(const NoticeInbox());
+  // FCM is Android-only for this release. Firebase setup and token sync
+  // are optional asynchronous side work; the directory never waits for them.
+  static const _pushPublicTopic='khidmatak_all';
+  static const _pushPromptKey='kh_push_permission_requested_v1';
+  static const _pushSecretKey='kh_push_installation_secret_v1';
+  bool _pushInitialized=false,_pushInitializing=false,_pushSyncing=false;
+  bool _pushSyncAgain=false,_pushRefreshPending=false,_noticePageOpen=false;
+  bool _pushTapPending=false;
+  DateTime? _pushNextSync;
+  String? _pushTopicToken;
+  StreamSubscription<RemoteMessage>? _pushForegroundSubscription,_pushOpenedSubscription;
+  StreamSubscription<String>? _pushTokenSubscription;
+  Timer? _pushStartTimer,_pushRefreshTimer;
+  final Set<String> _pushSeen={};
   bool _loadingNotices=false,_publicNoticesFailed=false,_decisionNoticesFailed=false;
   List<AppNotice> _publicNotices=const [];
   final Map<String,ApplicationDecisionNotice> _decisionNotices={};
@@ -2147,10 +2163,15 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       _publishNotices();
     }
     ApplicationTrackingStore.changes.addListener(_trackingCodesChanged);
+    // Let the first frame and the existing splash finish before Android asks.
+    _pushStartTimer=Timer(const Duration(milliseconds:1300),(){
+      if(mounted&&_foreground)unawaited(_ensurePush());
+    });
     unawaited(load());
     _statusTimer=Timer.periodic(Duration(seconds:55+Random().nextInt(21)),(_){
       if(!_foreground||!mounted)return;
       unawaited(AppHealth.flush());
+      unawaited(_ensurePush());
       // The inbox does not depend on a successfully downloaded directory.
       // Status checks only run while the app is in the foreground.
       unawaited(loadNotices());
@@ -2165,6 +2186,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override void didChangeAppLifecycleState(AppLifecycleState state){
     _foreground=state==AppLifecycleState.resumed;
     if(_foreground&&mounted){
+      unawaited(_ensurePush());
+      if(_pushRefreshPending)_schedulePushRefresh();
+      if(_pushTapPending)_openPushInbox();
       unawaited(AppHealth.flush());
       unawaited(loadNotices());
       unawaited(checkForUpdate());
@@ -2181,6 +2205,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   @override void dispose(){
     _statusTimer?.cancel();
     _slowDirectoryTimer?.cancel();
+    _pushStartTimer?.cancel();
+    _pushRefreshTimer?.cancel();
+    unawaited(_pushForegroundSubscription?.cancel()??Future<void>.value());
+    unawaited(_pushOpenedSubscription?.cancel()??Future<void>.value());
+    unawaited(_pushTokenSubscription?.cancel()??Future<void>.value());
     ApplicationTrackingStore.changes.removeListener(_trackingCodesChanged);
     _noticeInbox.dispose();
     _updateCheckState.dispose();
@@ -2190,6 +2219,155 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     serviceSearch.dispose();
     favoriteSearch.dispose();
     super.dispose();
+  }
+  bool get _pushSupported=>!kIsWeb&&defaultTargetPlatform==TargetPlatform.android&&!demo;
+  Future<void> _ensurePush() async{
+    if(!mounted||!_foreground||!_pushSupported)return;
+    if(_pushInitialized){await _syncPushRegistration();return;}
+    if(_pushInitializing)return;
+    if(_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
+    _pushInitializing=true;
+    try{
+      if(Firebase.apps.isEmpty)await Firebase.initializeApp();
+      if(!mounted)return;
+      final messaging=FirebaseMessaging.instance;
+      _pushForegroundSubscription=FirebaseMessaging.onMessage.listen(
+        (message)=>_receivePush(message,opened:false),onError:(Object _){});
+      _pushOpenedSubscription=FirebaseMessaging.onMessageOpenedApp.listen(
+        (message)=>_receivePush(message,opened:true),onError:(Object _){});
+      _pushTokenSubscription=messaging.onTokenRefresh.listen((_) {
+        _pushTopicToken=null;
+        _pushNextSync=null;
+        if(mounted&&_foreground)unawaited(_syncPushRegistration(force:true));
+      },onError:(Object _){});
+      _pushInitialized=true;
+      _pushNextSync=null;
+      // Android shows the OS notification in background/terminated states.
+      // Notification payloads do not need a Dart background service or polling.
+      final initial=await messaging.getInitialMessage();
+      if(mounted&&initial!=null)_receivePush(initial,opened:true);
+    }catch(_){
+      // Missing configuration, absent Google Play services, or offline device
+      // must not prevent use of the app, and are retried with a delay.
+      _pushNextSync=DateTime.now().add(const Duration(minutes:5));
+    }finally{
+      _pushInitializing=false;
+    }
+    if(mounted&&_pushInitialized)await _syncPushRegistration();
+  }
+  Future<void> _syncPushRegistration({bool force=false}) async{
+    if(!mounted||!_foreground||!_pushInitialized)return;
+    if(_pushSyncing){if(force)_pushSyncAgain=true;return;}
+    if(!force&&_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
+    _pushSyncing=true;
+    // Retry network or unavailable-server errors later, without slowing UI.
+    _pushNextSync=DateTime.now().add(const Duration(minutes:3));
+    final prefs=widget.prefs;
+    try{
+      final messaging=FirebaseMessaging.instance;
+      var settings=await messaging.getNotificationSettings();
+      if(!mounted)return;
+      if(settings.authorizationStatus!=AuthorizationStatus.authorized&&
+          settings.authorizationStatus!=AuthorizationStatus.provisional&&
+          prefs.getBool(_pushPromptKey)!=true&&_foreground){
+        // Request once, then let the user control permission in Android settings.
+        if(await prefs.setBool(_pushPromptKey,true)&&mounted){
+          settings=await messaging.requestPermission(alert:true,badge:true,sound:true);
+        }
+      }
+      if(!mounted)return;
+      final allowed=settings.authorizationStatus==AuthorizationStatus.authorized||
+          settings.authorizationStatus==AuthorizationStatus.provisional;
+      var secret=prefs.getString(_pushSecretKey);
+      if(!allowed){
+        // Android blocks display. Also remove the server registration when
+        // possible; a revoked permission must not expose private messages.
+        if(secret!=null)await _writePushRegistration(secret,null,const <String>[]);
+        _pushTopicToken=null;
+        _pushNextSync=DateTime.now().add(const Duration(minutes:5));
+        return;
+      }
+      if(secret==null||normalizeApplicationTrackingCode(secret)!=secret){
+        final generated=createApplicationTrackingCode();
+        if(!await prefs.setString(_pushSecretKey,generated))return;
+        secret=generated;
+      }
+      final token=await messaging.getToken().timeout(const Duration(seconds:15));
+      if(!mounted||token==null||token.isEmpty)return;
+      if(_pushTopicToken!=token){
+        // Public information only. Never subscribe to a topic named after
+        // a phone, an application, a tracking code or another user secret.
+        await messaging.subscribeToTopic(_pushPublicTopic).timeout(const Duration(seconds:12));
+        _pushTopicToken=token;
+      }
+      // The SQL RPC hashes capability codes and restricts access to the token.
+      // The future server sender filters out devices already on the latest build.
+      final ok=await _writePushRegistration(secret,token,ApplicationTrackingStore.fromPrefs(prefs));
+      if(ok)_pushNextSync=DateTime.now().add(const Duration(minutes:20));
+    }catch(_){
+      // Don't print FCM tokens or the application tracking capabilities.
+    }finally{
+      _pushSyncing=false;
+      if(_pushSyncAgain){
+        _pushSyncAgain=false;
+        if(mounted&&_foreground)unawaited(_syncPushRegistration(force:true));
+        else _pushNextSync=null;
+      }
+    }
+  }
+  Future<bool> _writePushRegistration(String secret,String? token,List<String> codes) async{
+    final client=http.Client();
+    try{
+      final r=await client.post(Directory.endpoint('rpc/khidmatak_register_push_device'),
+        headers:Directory.headers,body:jsonEncode({
+          'p_installation_secret':secret,'p_token':token,'p_build':appReleaseBuild,'p_tracking_codes':codes,
+        })).timeout(const Duration(seconds:10));
+      return r.statusCode==200&&jsonDecode(r.body)==true;
+    }finally{client.close();}
+  }
+  void _receivePush(RemoteMessage message,{required bool opened}){
+    if(!mounted)return;
+    final build=int.tryParse(message.data['build']?.toString()??'');
+    if(message.data['kind']=='update'&&build!=null&&build<=appReleaseBuild)return;
+    final id=message.messageId;
+    if(!opened&&id!=null&&!_pushSeen.add(id))return;
+    if(_pushSeen.length>100)_pushSeen.remove(_pushSeen.first);
+    // FCM is a wakeup hint, not a trusted source of decisions or download links.
+    // Always re-fetch the normal protected inbox/RPC; never act on push URLs.
+    _pushRefreshPending=true;
+    _schedulePushRefresh();
+    if(opened){
+      _pushTapPending=true;
+      _openPushInbox();
+    }else if(_foreground){
+      final messenger=ScaffoldMessenger.maybeOf(context);
+      if(messenger!=null){
+        messenger.hideCurrentSnackBar();
+        messenger.showSnackBar(SnackBar(content:const Text('لديك إشعار جديد من خدماتك'),
+          action:SnackBarAction(label:'عرض',onPressed:openNotices)));
+      }
+    }
+  }
+  void _openPushInbox(){
+    if(!mounted||!_foreground||!_pushTapPending)return;
+    _pushTapPending=false;
+    WidgetsBinding.instance.addPostFrameCallback((_){
+      if(!mounted)return;
+      if(!_foreground){_pushTapPending=true;return;}
+      openNotices();
+    });
+    WidgetsBinding.instance.ensureVisualUpdate();
+  }
+  void _schedulePushRefresh(){
+    if(!mounted||!_foreground||!_pushRefreshPending||_pushRefreshTimer!=null)return;
+    _pushRefreshTimer=Timer(const Duration(milliseconds:700),(){
+      _pushRefreshTimer=null;
+      if(!mounted||!_foreground)return;
+      if(_loadingNotices||_checkingUpdate){_schedulePushRefresh();return;}
+      _pushRefreshPending=false;
+      _lastDecisionPoll=null;
+      unawaited(loadNotices(manual:true));
+    });
   }
   // Restore validated snapshots before the first frame; never invent demo
   // records on a failed live connection or treat an empty successful list as an error.
@@ -2329,6 +2507,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   void _trackingCodesChanged(){
     if(!mounted)return;
     _lastDecisionPoll=null;
+    _pushNextSync=null;
+    if(_pushInitialized&&_foreground)unawaited(_syncPushRegistration(force:true));
     if(ApplicationTrackingStore.fromPrefs(widget.prefs).isEmpty)_decisionNoticesFailed=false;
     // Forgetting a capability removes both its notification and local cache.
     unawaited(_saveDecisionNotices());
@@ -2429,7 +2609,10 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     try{await widget.prefs.setStringList('notice_read_ids',ids.toList());}catch(_){}
   }
   void openNotices(){
+    if(!mounted)return;
     unawaited(loadNotices(manual:true));
+    if(_noticePageOpen)return;
+    _noticePageOpen=true;
     Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NoticeCenter(
       inbox:_noticeInbox,onRefresh:()=>loadNotices(manual:true),onRead:markNoticesRead,
       onAction:(notice){
@@ -2441,7 +2624,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
             builder:(_)=>ApplicationTrackingPage(initialCode:code)));
         }
       },
-    )));
+    ))).whenComplete((){_noticePageOpen=false;});
   }
   Future<void> load({bool automatic=false}) async {
     if(!mounted||_refreshingDirectory||(automatic&&!_retryDue))return;
@@ -4852,7 +5035,9 @@ const privacySections=<PolicySection>[
   PolicySection('حول خدماتك',
     'KHIDMATAK دليل للخدمات المنزلية تديره إدارة خدماتك. يتيح تصفح الأقسام واختيار الفنيين والتواصل معهم مباشرة. لا يتطلب تصفح الدليل إنشاء حساب للزبون.'),
   PolicySection('بيانات الزبائن وتفضيلات الجهاز',
-    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمنطقة التي تختارها يدوياً ضمن شمال البصرة، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه ولا يرسل إشعارات النظام في الخلفية. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+    'يحفظ التطبيق على جهازك تفضيلات المظهر، والمنطقة التي تختارها يدوياً ضمن شمال البصرة، وقائمة الفنيين المفضلين، وحالة إكمال شاشة التعريف، ومعرّفات الإشعارات التي قرأتها. حالة القراءة محفوظة على الجهاز فقط ولا تُرسل إلى الإدارة. يطلب التطبيق الرسائل العامة أثناء فتحه، ويمكنه استقبال إشعارات النظام عبر Firebase Cloud Messaging بعد السماح بها. لا يطلب التطبيق في هذه النسخة موقع GPS الدقيق أو معلومات الدفع، ولا ينشئ حساباً للزبون. يمكن إزالة هذه التفضيلات بمسح بيانات التطبيق من إعدادات الجهاز.'),
+  PolicySection('إشعارات النظام',
+    'تستخدم خدماتك Firebase Cloud Messaging من Google لتوصيل التنبيهات عند فتح التطبيق أو في الخلفية. عند السماح بالإشعارات، يُسجَّل رمز توصيل الإشعارات ورقم الإصدار وبصمات رقمية لرموز متابعة طلباتك لدى الخادم؛ لا تُرسل أسماء أو أرقام هواتف أو رموز متابعة في نص الإشعار. يمكنك تعطيل الإشعارات من إعدادات Android؛ عند فتح التطبيق مجدداً يحاول إزالة تسجيل جهازك لدى الخادم. تُزال تسجيلات الأجهزة غير النشطة بعد 90 يوماً من عدم النشاط عند تشغيل خدمة الإرسال. يبقى مركز الإشعارات داخل التطبيق متاحاً.'),
   PolicySection('التصفح دون اتصال',
     'يعرض التطبيق آخر بيانات منشورة محفوظة محلياً للأقسام والفنيين والإشعارات لمدة تصل إلى سبعة أيام عند تعذر تحديثها، وبالإعلانات لمدة يوم واحد. تُزال النسخ المنتهية عند فحصها أو تُستبدل بالبيانات الجديدة. قد تُحفظ الصور التي عُرضت في ذاكرة التخزين المؤقت على الجهاز. قد تكون هذه المعلومات قديمة، وتتم مزامنتها عند نجاح الاتصال مجدداً. يمكنك إزالة النسخ المحلية بمسح بيانات التطبيق من إعدادات الجهاز. الاتصال وواتساب والبلاغات تحتاج إلى خدمة الاتصال المناسبة.'),
   PolicySection('بيانات الفنيين المنشورة',
