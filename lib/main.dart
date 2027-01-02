@@ -171,8 +171,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.39';
-const appReleaseBuild = 839;
+const appVersion = '8.40';
+const appReleaseBuild = 840;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2076,6 +2076,18 @@ class AdTile extends StatelessWidget {
     );
   }
 }
+// Public Firebase Android client configuration from the matching
+// google-services.json. No service-account key or server credential is embedded.
+// Keep android/app/google-services.json and its Gradle plugin configured too;
+// Android's native FirebaseInitProvider needs them on cold background start.
+const _khidmatakFirebaseOptions=FirebaseOptions(
+  apiKey:'AIzaSyBJk2cTCsiq2LTkfvz5zJkoYGql9gMaKTA',
+  appId:'1:119884327396:android:76cd98fe20c66d44cbfff1',
+  messagingSenderId:'119884327396',
+  projectId:'khidmatak-40d46',
+  storageBucket:'khidmatak-40d46.firebasestorage.app',
+);
+
 // Local-only diagnostic information. Never display or log tokens, project
 // credentials, tracking codes, or raw exception messages.
 class PushDiagnostics {
@@ -2093,6 +2105,7 @@ class PushDiagnostics {
 String pushDiagnosticError(Object error){
   if(error is TimeoutException)return 'انتهت مهلة الاتصال';
   if(error is http.ClientException)return 'تعذر الاتصال بالشبكة';
+  if(error is MissingPluginException)return 'MISSING_PLUGIN';
   if(error is FirebaseException||error is PlatformException){
     final code=error is FirebaseException?error.code:(error as PlatformException).code;
     final message=error is FirebaseException?error.message:(error as PlatformException).message;
@@ -2101,10 +2114,22 @@ String pushDiagnosticError(Object error){
       'MISSING_INSTANCEID_SERVICE','AUTHENTICATION_FAILED','TOO_MANY_REGISTRATIONS']){
       if(message?.contains(known)==true)return known;
     }
+    final messageLower=(message??'').toLowerCase();
+    if(messageLower.contains('failed to load firebaseoptions')||
+        messageLower.contains('failed to load firebase options')||
+        messageLower.contains('firebaseoptions from resource')){
+      return 'FIREBASE_OPTIONS_MISSING';
+    }
+    if(messageLower.contains('unable to establish connection on channel')||
+        code=='channel-error')return 'CHANNEL_ERROR';
+    if(messageLower.contains('default firebaseapp is not initialized')||
+        messageLower.contains('no firebase app'))return 'NO_DEFAULT_APP';
     const safeCodes={'unknown','unavailable','network-request-failed','no-app',
       'duplicate-app','internal','permission-denied','invalid-argument',
       'failed-precondition','not-found','cancelled','deadline-exceeded',
-      'resource-exhausted','unauthenticated','operation-not-allowed'};
+      'resource-exhausted','unauthenticated','operation-not-allowed',
+      'not-initialized','invalid-options','null-error','firebase_core',
+      'failed-to-load-firebase-options','invalid-api-key','firebase_messaging'};
     return safeCodes.contains(code)?code:'خطأ في Firebase أو Android';
   }
   return 'خطأ غير متوقع';
@@ -2273,10 +2298,22 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     if(_pushInitializing)return;
     if(!force&&_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
     _pushInitializing=true;
-    _pushDiagnostics.value=const PushDiagnostics(firebase:'جارٍ الاتصال...',busy:true);
+    _pushDiagnostics.value=const PushDiagnostics(firebase:'جارٍ التهيئة المباشرة...',busy:true);
+    bool coreReady=false;
     try{
-      if(Firebase.apps.isEmpty)await Firebase.initializeApp().timeout(const Duration(seconds:20));
+      // Explicit Android client options remove reliance on auto-detecting
+      // resources during Dart initialization. Reuse a matching default app.
+      final app=await Firebase.initializeApp(options:_khidmatakFirebaseOptions)
+        .timeout(const Duration(seconds:20));
       if(!mounted)return;
+      if(app.options.projectId!=_khidmatakFirebaseOptions.projectId||
+          app.options.appId!=_khidmatakFirebaseOptions.appId||
+          app.options.messagingSenderId!=_khidmatakFirebaseOptions.messagingSenderId){
+        _setPushDiagnostic(firebase:'إعداد Firebase غير مطابق للمشروع');
+        _pushNextSync=DateTime.now().add(const Duration(minutes:5));
+        return;
+      }
+      coreReady=true;
       final messaging=FirebaseMessaging.instance;
       _pushForegroundSubscription=FirebaseMessaging.onMessage.listen(
         (message)=>_receivePush(message,opened:false),onError:(Object _){});
@@ -2293,7 +2330,8 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       // Opening a previous OS notification is independent of registration.
       unawaited(_readInitialPush(messaging));
     }catch(error){
-      _setPushDiagnostic(firebase:'تعذر التهيئة: ${pushDiagnosticError(error)}');
+      final stage=coreReady?'تعذر تفعيل المراسلة':'تعذر التهيئة المباشرة';
+      _setPushDiagnostic(firebase:'$stage: ${pushDiagnosticError(error)}');
       _pushNextSync=DateTime.now().add(const Duration(minutes:5));
       if(!_pushInitialized){
         unawaited(_pushForegroundSubscription?.cancel()??Future<void>.value());
