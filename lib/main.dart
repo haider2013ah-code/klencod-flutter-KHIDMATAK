@@ -171,8 +171,8 @@ String validRegionFilter(String? value)=>northBasraArea(value??'')??allAreas;
 String regionLabel(String area)=>area==allAreas?northBasraTitle:'$northBasraTitle • $area';
 // Internal release counter for the optional in-app update check.
 // Increase both values when publishing the next build (8.1 => 801).
-const appVersion = '8.38';
-const appReleaseBuild = 838;
+const appVersion = '8.39';
+const appReleaseBuild = 839;
 const officialSiteUrl = 'https://khidmatak.auroraheart256.chatgpt.site/';
 const officialPrivacyUrl = 'https://khidmatak.auroraheart256.chatgpt.site/privacy/';
 // Public administrative contact specifically provided for technician applications.
@@ -2076,6 +2076,40 @@ class AdTile extends StatelessWidget {
     );
   }
 }
+// Local-only diagnostic information. Never display or log tokens, project
+// credentials, tracking codes, or raw exception messages.
+class PushDiagnostics {
+  final String firebase,permission,token,server,topic;
+  final bool busy;
+  const PushDiagnostics({this.firebase='لم يبدأ الفحص',this.permission='لم يُفحص',
+    this.token='لم يُفحص',this.server='لم يُفحص',this.topic='لم يُفحص',this.busy=false});
+  PushDiagnostics copyWith({String? firebase,String? permission,String? token,
+    String? server,String? topic,bool? busy})=>PushDiagnostics(
+    firebase:firebase??this.firebase,permission:permission??this.permission,
+    token:token??this.token,server:server??this.server,topic:topic??this.topic,
+    busy:busy??this.busy);
+}
+
+String pushDiagnosticError(Object error){
+  if(error is TimeoutException)return 'انتهت مهلة الاتصال';
+  if(error is http.ClientException)return 'تعذر الاتصال بالشبكة';
+  if(error is FirebaseException||error is PlatformException){
+    final code=error is FirebaseException?error.code:(error as PlatformException).code;
+    final message=error is FirebaseException?error.message:(error as PlatformException).message;
+    // Only show a known, non-sensitive native failure label, never its message.
+    for(final known in const ['SERVICE_NOT_AVAILABLE','FIS_AUTH_ERROR',
+      'MISSING_INSTANCEID_SERVICE','AUTHENTICATION_FAILED','TOO_MANY_REGISTRATIONS']){
+      if(message?.contains(known)==true)return known;
+    }
+    const safeCodes={'unknown','unavailable','network-request-failed','no-app',
+      'duplicate-app','internal','permission-denied','invalid-argument',
+      'failed-precondition','not-found','cancelled','deadline-exceeded',
+      'resource-exhausted','unauthenticated','operation-not-allowed'};
+    return safeCodes.contains(code)?code:'خطأ في Firebase أو Android';
+  }
+  return 'خطأ غير متوقع';
+}
+
 class Home extends StatefulWidget {
   final SharedPreferences prefs;
   final ThemeMode mode;
@@ -2099,6 +2133,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   bool _checkingUpdate=false;
   final ValueNotifier<UpdateCheckState> _updateCheckState=ValueNotifier(const UpdateCheckState());
   final ValueNotifier<NoticeInbox> _noticeInbox=ValueNotifier(const NoticeInbox());
+  final ValueNotifier<PushDiagnostics> _pushDiagnostics=ValueNotifier(const PushDiagnostics());
   // FCM is Android-only for this release. Firebase setup and token sync
   // are optional asynchronous side work; the directory never waits for them.
   static const _pushPublicTopic='khidmatak_all';
@@ -2212,6 +2247,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     unawaited(_pushTokenSubscription?.cancel()??Future<void>.value());
     ApplicationTrackingStore.changes.removeListener(_trackingCodesChanged);
     _noticeInbox.dispose();
+    _pushDiagnostics.dispose();
     _updateCheckState.dispose();
     _directory.dispose();
     WidgetsBinding.instance.removeObserver(this);
@@ -2221,14 +2257,25 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     super.dispose();
   }
   bool get _pushSupported=>!kIsWeb&&defaultTargetPlatform==TargetPlatform.android&&!demo;
-  Future<void> _ensurePush() async{
-    if(!mounted||!_foreground||!_pushSupported)return;
-    if(_pushInitialized){await _syncPushRegistration();return;}
+  void _setPushDiagnostic({String? firebase,String? permission,String? token,
+    String? server,String? topic,bool? busy}){
+    if(!mounted)return;
+    _pushDiagnostics.value=_pushDiagnostics.value.copyWith(firebase:firebase,
+      permission:permission,token:token,server:server,topic:topic,busy:busy);
+  }
+  Future<void> _ensurePush({bool force=false}) async{
+    if(!mounted||!_foreground)return;
+    if(!_pushSupported){
+      _setPushDiagnostic(firebase:demo?'قاعدة البيانات غير مرتبطة':'غير مدعوم على هذا الجهاز');
+      return;
+    }
+    if(_pushInitialized){await _syncPushRegistration(force:force);return;}
     if(_pushInitializing)return;
-    if(_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
+    if(!force&&_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
     _pushInitializing=true;
+    _pushDiagnostics.value=const PushDiagnostics(firebase:'جارٍ الاتصال...',busy:true);
     try{
-      if(Firebase.apps.isEmpty)await Firebase.initializeApp();
+      if(Firebase.apps.isEmpty)await Firebase.initializeApp().timeout(const Duration(seconds:20));
       if(!mounted)return;
       final messaging=FirebaseMessaging.instance;
       _pushForegroundSubscription=FirebaseMessaging.onMessage.listen(
@@ -2242,72 +2289,140 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       },onError:(Object _){});
       _pushInitialized=true;
       _pushNextSync=null;
-      // Android shows the OS notification in background/terminated states.
-      // Notification payloads do not need a Dart background service or polling.
-      final initial=await messaging.getInitialMessage();
-      if(mounted&&initial!=null)_receivePush(initial,opened:true);
-    }catch(_){
-      // Missing configuration, absent Google Play services, or offline device
-      // must not prevent use of the app, and are retried with a delay.
+      _setPushDiagnostic(firebase:'تمت التهيئة');
+      // Opening a previous OS notification is independent of registration.
+      unawaited(_readInitialPush(messaging));
+    }catch(error){
+      _setPushDiagnostic(firebase:'تعذر التهيئة: ${pushDiagnosticError(error)}');
       _pushNextSync=DateTime.now().add(const Duration(minutes:5));
+      if(!_pushInitialized){
+        unawaited(_pushForegroundSubscription?.cancel()??Future<void>.value());
+        unawaited(_pushOpenedSubscription?.cancel()??Future<void>.value());
+        unawaited(_pushTokenSubscription?.cancel()??Future<void>.value());
+        _pushForegroundSubscription=null;
+        _pushOpenedSubscription=null;
+        _pushTokenSubscription=null;
+      }
     }finally{
       _pushInitializing=false;
+      _setPushDiagnostic(busy:false);
     }
-    if(mounted&&_pushInitialized)await _syncPushRegistration();
+    if(mounted&&_pushInitialized)await _syncPushRegistration(force:force);
+  }
+  Future<void> _readInitialPush(FirebaseMessaging messaging) async{
+    try{
+      final initial=await messaging.getInitialMessage().timeout(const Duration(seconds:10));
+      if(mounted&&initial!=null)_receivePush(initial,opened:true);
+    }catch(_){}
   }
   Future<void> _syncPushRegistration({bool force=false}) async{
     if(!mounted||!_foreground||!_pushInitialized)return;
     if(_pushSyncing){if(force)_pushSyncAgain=true;return;}
     if(!force&&_pushNextSync!=null&&DateTime.now().isBefore(_pushNextSync!))return;
     _pushSyncing=true;
-    // Retry network or unavailable-server errors later, without slowing UI.
     _pushNextSync=DateTime.now().add(const Duration(minutes:3));
+    _pushDiagnostics.value=const PushDiagnostics(firebase:'تمت التهيئة',permission:'جارٍ التحقق...',busy:true);
     final prefs=widget.prefs;
     try{
       final messaging=FirebaseMessaging.instance;
-      var settings=await messaging.getNotificationSettings();
-      if(!mounted)return;
-      if(settings.authorizationStatus!=AuthorizationStatus.authorized&&
-          settings.authorizationStatus!=AuthorizationStatus.provisional&&
-          prefs.getBool(_pushPromptKey)!=true&&_foreground){
-        // Request once, then let the user control permission in Android settings.
-        if(await prefs.setBool(_pushPromptKey,true)&&mounted){
-          settings=await messaging.requestPermission(alert:true,badge:true,sound:true);
+      NotificationSettings settings;
+      try{
+        settings=await messaging.getNotificationSettings().timeout(const Duration(seconds:10));
+        if(!mounted)return;
+        if(settings.authorizationStatus!=AuthorizationStatus.authorized&&
+            settings.authorizationStatus!=AuthorizationStatus.provisional&&
+            prefs.getBool(_pushPromptKey)!=true&&_foreground){
+          if(await prefs.setBool(_pushPromptKey,true)&&mounted){
+            settings=await messaging.requestPermission(alert:true,badge:true,sound:true);
+          }
         }
+      }catch(error){
+        _setPushDiagnostic(permission:'تعذر الفحص: ${pushDiagnosticError(error)}');
+        return;
       }
       if(!mounted)return;
       final allowed=settings.authorizationStatus==AuthorizationStatus.authorized||
           settings.authorizationStatus==AuthorizationStatus.provisional;
       var secret=prefs.getString(_pushSecretKey);
+      _setPushDiagnostic(permission:allowed?'مسموح':'غير مسموح - فعّل الإشعارات من إعدادات الهاتف');
       if(!allowed){
-        // Android blocks display. Also remove the server registration when
-        // possible; a revoked permission must not expose private messages.
-        if(secret!=null)await _writePushRegistration(secret,null,const <String>[]);
+        final hadTopic=_pushTopicToken!=null;
         _pushTopicToken=null;
+        _setPushDiagnostic(token:'متوقف بسبب الإذن',server:'لا يوجد تسجيل جديد',topic:'متوقف بسبب الإذن');
+        if(secret!=null&&normalizeApplicationTrackingCode(secret)==secret){
+          await _writePushRegistration(secret,null,const <String>[]);
+          // Remove public-topic membership where a previous registration may exist.
+          try{
+            await messaging.unsubscribeFromTopic(_pushPublicTopic).timeout(const Duration(seconds:12));
+            _setPushDiagnostic(topic:'تم إلغاء الاشتراك');
+          }catch(error){
+            _setPushDiagnostic(topic:'تعذر إلغاء الاشتراك: ${pushDiagnosticError(error)}');
+          }
+        }else if(hadTopic){
+          try{
+            await messaging.unsubscribeFromTopic(_pushPublicTopic).timeout(const Duration(seconds:12));
+            _setPushDiagnostic(topic:'تم إلغاء الاشتراك');
+          }catch(error){
+            _setPushDiagnostic(topic:'تعذر إلغاء الاشتراك: ${pushDiagnosticError(error)}');
+          }
+        }
         _pushNextSync=DateTime.now().add(const Duration(minutes:5));
         return;
       }
       if(secret==null||normalizeApplicationTrackingCode(secret)!=secret){
-        final generated=createApplicationTrackingCode();
-        if(!await prefs.setString(_pushSecretKey,generated))return;
-        secret=generated;
+        try{
+          final generated=createApplicationTrackingCode();
+          if(!await prefs.setString(_pushSecretKey,generated)){
+            _setPushDiagnostic(server:'تعذر حفظ معرّف التثبيت');
+            return;
+          }
+          secret=generated;
+        }catch(error){
+          _setPushDiagnostic(server:'تعذر حفظ معرّف التثبيت: ${pushDiagnosticError(error)}');
+          return;
+        }
       }
-      final token=await messaging.getToken().timeout(const Duration(seconds:15));
-      if(!mounted||token==null||token.isEmpty)return;
-      if(_pushTopicToken!=token){
-        // Public information only. Never subscribe to a topic named after
-        // a phone, an application, a tracking code or another user secret.
-        await messaging.subscribeToTopic(_pushPublicTopic).timeout(const Duration(seconds:12));
-        _pushTopicToken=token;
+      if(secret==null||!mounted){
+        _setPushDiagnostic(server:'معرّف التثبيت غير متاح');
+        return;
       }
-      // The SQL RPC hashes capability codes and restricts access to the token.
-      // The future server sender filters out devices already on the latest build.
-      final ok=await _writePushRegistration(secret,token,ApplicationTrackingStore.fromPrefs(prefs));
-      if(ok)_pushNextSync=DateTime.now().add(const Duration(minutes:20));
-    }catch(_){
-      // Don't print FCM tokens or the application tracking capabilities.
+      final registrationSecret=secret;
+      _setPushDiagnostic(token:'جارٍ طلب رمز الجهاز...');
+      String? token;
+      try{
+        token=await messaging.getToken().timeout(const Duration(seconds:25));
+      }catch(error){
+        _setPushDiagnostic(token:'تعذر الحصول على الرمز: ${pushDiagnosticError(error)}');
+        return;
+      }
+      if(!mounted)return;
+      if(token==null||token.isEmpty){
+        _setPushDiagnostic(token:'لم يُرجع Firebase رمزاً');
+        return;
+      }
+      _setPushDiagnostic(token:'تم الحصول على الرمز');
+      // Register first. A public topic failure must never block the private
+      // server registration, and an RPC failure must not block public topics.
+      final ok=await _writePushRegistration(registrationSecret,token,ApplicationTrackingStore.fromPrefs(prefs));
+      if(!mounted)return;
+      bool topicOk=_pushTopicToken==token;
+      if(!topicOk){
+        _setPushDiagnostic(topic:'جارٍ الاشتراك...');
+        try{
+          await messaging.subscribeToTopic(_pushPublicTopic).timeout(const Duration(seconds:20));
+          _pushTopicToken=token;
+          topicOk=true;
+        }catch(error){
+          _setPushDiagnostic(topic:'تعذر الاشتراك: ${pushDiagnosticError(error)}');
+        }
+      }
+      if(topicOk)_setPushDiagnostic(topic:'تم الاشتراك');
+      if(ok&&topicOk)_pushNextSync=DateTime.now().add(const Duration(minutes:20));
+    }catch(error){
+      _setPushDiagnostic(server:'تعذر إكمال الفحص: ${pushDiagnosticError(error)}');
     }finally{
       _pushSyncing=false;
+      _setPushDiagnostic(busy:false);
       if(_pushSyncAgain){
         _pushSyncAgain=false;
         if(mounted&&_foreground)unawaited(_syncPushRegistration(force:true));
@@ -2317,12 +2432,34 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
   }
   Future<bool> _writePushRegistration(String secret,String? token,List<String> codes) async{
     final client=http.Client();
+    _setPushDiagnostic(server:token==null?'جارٍ إلغاء التسجيل...':'جارٍ التسجيل...');
     try{
       final r=await client.post(Directory.endpoint('rpc/khidmatak_register_push_device'),
         headers:Directory.headers,body:jsonEncode({
           'p_installation_secret':secret,'p_token':token,'p_build':appReleaseBuild,'p_tracking_codes':codes,
-        })).timeout(const Duration(seconds:10));
-      return r.statusCode==200&&jsonDecode(r.body)==true;
+        })).timeout(const Duration(seconds:15));
+      if(r.statusCode==200){
+        if(jsonDecode(r.body)==true){
+          _setPushDiagnostic(server:token==null?'تم إلغاء التسجيل (200)':'تم التسجيل (200)');
+          return true;
+        }
+        _setPushDiagnostic(server:'رفض التسجيل (200)');
+        return false;
+      }
+      // Only surface HTTP status and a structured SQL/PostgREST code.
+      String suffix='';
+      try{
+        final data=jsonDecode(r.body);
+        final code=data is Map?data['code']:null;
+        if(code is String&&RegExp(r'^(?:[0-9A-Z]{5}|PGRST[0-9]{3})$').hasMatch(code)){
+          suffix=' - $code';
+        }
+      }catch(_){}
+      _setPushDiagnostic(server:'خطأ HTTP ${r.statusCode}$suffix');
+      return false;
+    }catch(error){
+      _setPushDiagnostic(server:'تعذر الاتصال: ${pushDiagnosticError(error)}');
+      return false;
     }finally{client.close();}
   }
   void _receivePush(RemoteMessage message,{required bool opened}){
@@ -2615,6 +2752,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     _noticePageOpen=true;
     Navigator.of(context).push(MaterialPageRoute<void>(builder:(_)=>NoticeCenter(
       inbox:_noticeInbox,onRefresh:()=>loadNotices(manual:true),onRead:markNoticesRead,
+      pushDiagnostics:_pushDiagnostics,onPushCheck:()=>_ensurePush(force:true),
       onAction:(notice){
         if(notice.kind=='update'){openUpdatesPage();return;}
         final code=notice.trackingCode;
@@ -3339,8 +3477,44 @@ class NoticeCenter extends StatelessWidget {
   final Future<void> Function() onRefresh;
   final ValueChanged<Iterable<String>> onRead;
   final ValueChanged<AppNotice> onAction;
+  final ValueNotifier<PushDiagnostics> pushDiagnostics;
+  final Future<void> Function() onPushCheck;
   const NoticeCenter({super.key,required this.inbox,required this.onRefresh,
-    required this.onRead,required this.onAction});
+    required this.onRead,required this.onAction,required this.pushDiagnostics,
+    required this.onPushCheck});
+  void openPushCheck(BuildContext context){
+    unawaited(onPushCheck());
+    showDialog<void>(context:context,builder:(ctx)=>ValueListenableBuilder<PushDiagnostics>(
+      valueListenable:pushDiagnostics,builder:(context,state,_)=>AlertDialog(
+        title:const Text('فحص الإشعارات'),
+        content:SingleChildScrollView(child:Column(
+          crossAxisAlignment:CrossAxisAlignment.stretch,mainAxisSize:MainAxisSize.min,children:[
+            Text('الإصدار $appVersion',style:Theme.of(context).textTheme.bodySmall),
+            if(state.busy)const Padding(padding:EdgeInsets.symmetric(vertical:10),
+              child:LinearProgressIndicator()),
+            for(final item in <(String,String)>[
+              ('Firebase',state.firebase),('إذن الهاتف',state.permission),
+              ('رمز الجهاز',state.token),('Supabase',state.server),
+              ('القناة العامة',state.topic),
+            ])Padding(padding:const EdgeInsets.symmetric(vertical:6),child:Column(
+              crossAxisAlignment:CrossAxisAlignment.start,children:[
+                Text(item.$1,style:Theme.of(context).textTheme.titleSmall),
+                const SizedBox(height:2),
+                Text(item.$2,style:Theme.of(context).textTheme.bodyMedium),
+              ])),
+            const SizedBox(height:6),
+            Text('لا يعرض الفحص رمز الجهاز. نجاح التسجيل لا يعني وصول الإشعار قبل اختبار الإرسال.',
+              style:Theme.of(context).textTheme.bodySmall?.copyWith(color:subtleText(context))),
+          ],
+        )),
+        actions:[
+          TextButton(onPressed:()=>Navigator.pop(ctx),child:const Text('إغلاق')),
+          FilledButton(onPressed:state.busy?null:()=>unawaited(onPushCheck()),
+            child:const Text('إعادة الفحص')),
+        ],
+      ),
+    ));
+  }
   void openNotice(BuildContext context,AppNotice notice){
     onRead([notice.id]);
     showDialog<void>(context:context,builder:(ctx)=>AlertDialog(
@@ -3361,6 +3535,9 @@ class NoticeCenter extends StatelessWidget {
       ]),
       body:RefreshIndicator(onRefresh:onRefresh,child:ListView(
         physics:const AlwaysScrollableScrollPhysics(),padding:const EdgeInsets.all(16),children:[
+          OutlinedButton.icon(onPressed:()=>openPushCheck(context),
+            icon:const Icon(Icons.sync_rounded),label:const Text('فحص الإشعارات')),
+          const SizedBox(height:12),
           Row(children:[
             Expanded(child:Text(state.unread==0?'آخر الإشعارات':'${state.unread} إشعار جديد',
               style:Theme.of(context).textTheme.titleMedium)),
